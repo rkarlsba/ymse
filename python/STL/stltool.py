@@ -11,8 +11,9 @@ import os
 import shutil
 import sys
 import json
+
 import numpy as np
-from stl import mesh
+from stl import mesh, Mode
 
 
 def mesh_info_dict(mesh_obj):
@@ -63,8 +64,8 @@ def rotation_matrix_y(deg):
     rad = np.deg2rad(deg)
     c, s = np.cos(rad), np.sin(rad)
     return np.array([
-        [ c, 0, s],
-        [ 0, 1, 0],
+        [c, 0, s],
+        [0, 1, 0],
         [-s, 0, c],
     ])
 
@@ -80,43 +81,82 @@ def rotation_matrix_z(deg):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='STL origin positioning tool')
-    parser.add_argument('-i', '--input', required=True,
-        help='Input STL filename')
+    parser = argparse.ArgumentParser(description="STL origin positioning tool")
+    parser.add_argument(
+        "-i", "--input", required=True,
+        help="Input STL filename",
+    )
 
     # Output mode: either write to a new file, or edit in place
     out_group = parser.add_mutually_exclusive_group()
-    out_group.add_argument('-o', '--output',
-        help='Output STL filename (omit for info only)')
-    out_group.add_argument('--in-place', nargs='?', const='', metavar='SUFFIX',
-        help='Edit input file in place; optionally create a backup with SUFFIX (e.g., ".bak")')
+    out_group.add_argument(
+        "-o", "--output",
+        help="Output STL filename (omit for info only)",
+    )
+    out_group.add_argument(
+        "--in-place", "--inplace",
+        nargs="?", const="", metavar="SUFFIX",
+        help='Edit input file in place; optionally create a backup with SUFFIX (e.g., ".bak")',
+    )
+
+    # Output format
+    format_group = parser.add_mutually_exclusive_group()
+    format_group.add_argument(
+        "--to-binary", action="store_true",
+        help="Write output as binary STL",
+    )
+    format_group.add_argument(
+        "--to-ascii", action="store_true",
+        help="Write output as ASCII STL",
+    )
 
     # Positioning options
     pos_group = parser.add_mutually_exclusive_group()
-    pos_group.add_argument('--bottom-left', action='store_true',
-        help='Move min corner (bottom-left-front) to [0,0,0] (default)')
-    pos_group.add_argument('--center', action='store_true',
-        help='Center using center of gravity')
-    pos_group.add_argument('--center-xy', action='store_true',
-        help='Center X/Y, Z stays at bottom (sits on Z=0 plane)')
-    pos_group.add_argument('--center-positive', action='store_true',
-        help='Center object, then move so min corner is at [0,0,0]')
+    pos_group.add_argument(
+        "--bottom-left", action="store_true",
+        help="Move min corner (bottom-left-front) to [0,0,0] (default)",
+    )
+    pos_group.add_argument(
+        "--center", action="store_true",
+        help="Center using center of gravity",
+    )
+    pos_group.add_argument(
+        "--center-xy", action="store_true",
+        help="Center X/Y, Z stays at bottom (sits on Z=0 plane)",
+    )
+    pos_group.add_argument(
+        "--center-positive", action="store_true",
+        help="Center object, then move so min corner is at [0,0,0]",
+    )
 
     # Rotation options (degrees)
-    parser.add_argument('--rotate-x', type=float, default=0.0,
-        help='Rotate around X axis (degrees)')
-    parser.add_argument('--rotate-y', type=float, default=0.0,
-        help='Rotate around Y axis (degrees)')
-    parser.add_argument('--rotate-z', type=float, default=0.0,
-        help='Rotate around Z axis (degrees)')
+    parser.add_argument(
+        "--rotate-x", type=float, default=0.0,
+        help="Rotate around X axis (degrees)",
+    )
+    parser.add_argument(
+        "--rotate-y", type=float, default=0.0,
+        help="Rotate around Y axis (degrees)",
+    )
+    parser.add_argument(
+        "--rotate-z", type=float, default=0.0,
+        help="Rotate around Z axis (degrees)",
+    )
 
     # Verbose and JSON flags
-    parser.add_argument('-v', '--verbose', action='store_true',
-        help='Print detailed info (Before/After) when making changes')
-    parser.add_argument('--json', action='store_true',
-        help='Output all results as a single JSON object')
+    parser.add_argument(
+        "-v", "--verbose", action="store_true",
+        help="Print detailed info (Before/After) when making changes",
+    )
+    parser.add_argument(
+        "--json", action="store_true",
+        help="Output all results as a single JSON object",
+    )
 
     args = parser.parse_args()
+
+    if (args.to_binary or args.to_ascii) and not args.output and args.in_place is None:
+        parser.error("--to-binary/--to-ascii krever -o/--output eller --in-place")
 
     # Helper to emit JSON and exit
     def emit_json_and_exit(obj, code=0):
@@ -126,11 +166,30 @@ def main():
     # Interpret in-place and backup suffix
     in_place = args.in_place is not None
     backup_suffix = None
-    if in_place and isinstance(args.in_place, str) and args.in_place != '':
+    if in_place and isinstance(args.in_place, str) and args.in_place != "":
         backup_suffix = args.in_place
 
-    # Default positioning
-    if not any([args.bottom_left, args.center, args.center_xy, args.center_positive]):
+    positioning_selected = any([
+        args.bottom_left,
+        args.center,
+        args.center_xy,
+        args.center_positive,
+    ])
+    rotation_selected = any([
+        args.rotate_x,
+        args.rotate_y,
+        args.rotate_z,
+    ])
+
+    # Ved ren formatkonvertering beholdes modellens koordinater.
+    conversion_only = (
+        (args.to_binary or args.to_ascii)
+        and not positioning_selected
+        and not rotation_selected
+    )
+
+    # Default positioning for andre endringer
+    if not positioning_selected and not conversion_only:
         args.bottom_left = True
 
     # Load mesh (error as JSON if needed)
@@ -138,7 +197,12 @@ def main():
         mesh_obj = mesh.Mesh.from_file(args.input)
     except Exception as e:
         if args.json:
-            emit_json_and_exit({"ok": False, "error": f"Failed to load input file", "details": str(e), "input_path": args.input}, code=2)
+            emit_json_and_exit({
+                "ok": False,
+                "error": "Failed to load input file",
+                "details": str(e),
+                "input_path": args.input,
+            }, code=2)
         raise
 
     # Info-only mode (no changes)
@@ -155,9 +219,9 @@ def main():
                     "positioning": None,
                     "rotate_x": 0.0,
                     "rotate_y": 0.0,
-                    "rotate_z": 0.0
+                    "rotate_z": 0.0,
                 },
-                "mesh_info": info
+                "mesh_info": info,
             })
         else:
             print(f"STL file info only: {args.input}")
@@ -173,10 +237,14 @@ def main():
                     "ok": False,
                     "error": "Backup file already exists",
                     "backup_path": backup_path,
-                    "input_path": args.input
+                    "input_path": args.input,
                 }, code=3)
             else:
-                raise SystemExit(f"Backup file already exists: {backup_path}. Aborting to avoid overwrite.")
+                raise SystemExit(
+                    f"Backup file already exists: {backup_path}. "
+                    "Aborting to avoid overwrite."
+                )
+
         try:
             shutil.copy2(args.input, backup_path)
         except Exception as e:
@@ -186,10 +254,11 @@ def main():
                     "error": "Failed to create backup",
                     "backup_path": backup_path,
                     "details": str(e),
-                    "input_path": args.input
+                    "input_path": args.input,
                 }, code=4)
             else:
                 raise
+
         if not args.json:
             print(f"Backup created: {backup_path}")
     else:
@@ -243,6 +312,10 @@ def main():
         mesh_obj.update_max()
         offset = mesh_obj.min_
 
+    else:
+        # Ingen posisjonering valgt: behold koordinatene.
+        offset = np.zeros(3)
+
     mesh_obj.translate(-offset)
     mesh_obj.update_min()
     mesh_obj.update_max()
@@ -253,9 +326,19 @@ def main():
     if args.verbose and not args.json:
         print_info(mesh_obj, dest_path, "After: ")
 
-    # Lagre og rapporter
+    # Velg STL-format og lagre
+    if args.to_binary:
+        save_mode = Mode.BINARY
+        output_format = "binary"
+    elif args.to_ascii:
+        save_mode = Mode.ASCII
+        output_format = "ascii"
+    else:
+        save_mode = Mode.AUTOMATIC
+        output_format = "automatic"
+
     try:
-        mesh_obj.save(dest_path)
+        mesh_obj.save(dest_path, mode=save_mode)
     except Exception as e:
         if args.json:
             emit_json_and_exit({
@@ -264,7 +347,7 @@ def main():
                 "details": str(e),
                 "input_path": args.input,
                 "output_path": dest_path,
-                "in_place": in_place
+                "in_place": in_place,
             }, code=5)
         else:
             raise
@@ -278,9 +361,10 @@ def main():
             "in_place": in_place,
             "backup": {
                 "created": backup_path is not None,
-                "path": backup_path
+                "path": backup_path,
             },
             "operations": {
+                "output_format": output_format,
                 "positioning": (
                     "bottom_left" if args.bottom_left else
                     "center" if args.center else
@@ -293,20 +377,17 @@ def main():
             },
             "verbose": bool(args.verbose),
         }
+
         # Inkluder før/etter-info kun dersom -v er satt
         if args.verbose:
-            # Re-konstruer før-info: les fra backup hvis finnes, ellers fra input før endring.
-            # For enkelhet bruker vi kun 'after' når -v er satt, og inkluderer 'before' som None
-            # hvis vi ikke har tatt vare på før-tilstand i minnet. Ønskes nøyaktig "before",
-            # kan man laste på nytt fra backup_path eller input (før lagring). Her tar vi 'after' og
-            # lar 'before' være None for å holde det enkelt og effektivt.
             result["before"] = None
             result["after"] = mesh_info_dict(mesh_obj)
+
         emit_json_and_exit(result)
     else:
         print(f"\nSaved to {dest_path}")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
 
