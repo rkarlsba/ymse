@@ -120,14 +120,13 @@ def parse_datetime(value: str | None) -> datetime | None:
     except ValueError:
         return None
 
-
 NEARBY_STOPS_QUERY = """
-query NearbyStops($lat: Float!, $lon: Float!, $distance: Int!) {
+query NearbyStops($lat: Float!, $lon: Float!, $distance: Float!) {
   nearest(
     latitude: $lat
     longitude: $lon
     maximumDistance: $distance
-    filterByPlaceTypes: [STOP_PLACE]
+    filterByPlaceTypes: [stopPlace]
   ) {
     edges {
       node {
@@ -147,7 +146,7 @@ query NearbyStops($lat: Float!, $lon: Float!, $distance: Int!) {
 """
 
 DEPARTURES_QUERY = """
-query StopDepartures($id: ID!, $range: Int!, $count: Int!) {
+query StopDepartures($id: String!, $range: Int!, $count: Int!) {
   stopPlace(id: $id) {
     id
     name
@@ -199,7 +198,7 @@ async def nearby_departures(
                 "lat": lat,
                 "lon": lon,
                 # Hent stopp i luftlinjeradius og filtrer etter ganganslaget etterpå.
-                "distance": max_walk_distance_m,
+                "distance": float(max_walk_distance_m),
             },
         )
 
@@ -351,3 +350,4 @@ async def nearby_departures(
         "departures": departures,
     }
 
+# EOF
