@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
 
 app = FastAPI(title="Nærliggende kollektivavganger")
 
@@ -171,6 +172,103 @@ query StopDepartures($id: String!, $range: Int!, $count: Int!) {
 }
 """
 
+@app.get("/", response_class=HTMLResponse)
+async def home():
+    return """
+    <!doctype html>
+    <html lang="no">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Kollektivavganger i nærheten</title>
+      <style>
+        body {
+          max-width: 42rem;
+          margin: 3rem auto;
+          padding: 0 1rem;
+          font: 1rem/1.5 sans-serif;
+          color: #222;
+        }
+        label { display: block; margin-top: 1rem; }
+        input, select, button {
+          box-sizing: border-box;
+          width: 100%;
+          padding: .65rem;
+          margin-top: .25rem;
+          font: inherit;
+        }
+        button { margin-top: 1.5rem; cursor: pointer; }
+        small { color: #555; }
+      </style>
+    </head>
+    <body>
+      <h1>Kollektivavganger i nærheten</h1>
+      <p>Velg adresse og hvor langt du vil gå til et stoppested.</p>
+
+      <form method="get" action="departures">
+        <label>
+          Adresse
+          <input
+            type="text"
+            name="address"
+            value="Glads vei 64, Oslo, Norge"
+            required
+          >
+        </label>
+
+        <label>
+          Maks gangavstand (meter)
+          <input
+            type="number"
+            name="max_walk_distance_m"
+            value="1000"
+            min="100"
+            max="5000"
+            required
+          >
+        </label>
+
+        <label>
+          Maks gåtid (minutter)
+          <input
+            type="number"
+            name="max_walk_minutes"
+            value="15"
+            min="1"
+            max="90"
+            required
+          >
+        </label>
+
+        <label>
+          Se etter avganger de neste (minutter)
+          <input
+            type="number"
+            name="within_minutes"
+            value="90"
+            min="5"
+            max="360"
+            required
+          >
+        </label>
+
+        <label>
+          Avganger du rekker å gå til
+          <select name="only_reachable">
+            <option value="true" selected>Ja</option>
+            <option value="false">Vis også avganger jeg kanskje ikke rekker</option>
+          </select>
+        </label>
+
+        <button type="submit">Finn avganger</button>
+      </form>
+
+      <p><small>
+        Gangavstand og gåtid er grove anslag, ikke en beregnet gangrute.
+      </small></p>
+    </body>
+    </html>
+    """
 
 @app.get("/departures")
 async def nearby_departures(
