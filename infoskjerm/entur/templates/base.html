@@ -11,16 +11,26 @@
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
           crossorigin=""></script>
   <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
-      max-width: {% block max_width %}42rem{% endblock %};
-      margin: 2rem auto;
-      padding: 0 1rem;
+      max-width: {% block max_width %}64rem{% endblock %};
+      margin: 0 auto;
+      padding: .4rem .6rem;
       color: #202124;
-      font: 1rem/1.5 system-ui, sans-serif;
+      font: 1rem/1.35 system-ui, sans-serif;
+    }
+    button { font: inherit; touch-action: manipulation; cursor: pointer; }
+    .bar { display: flex; align-items: center; gap: .5rem; min-height: 2.8rem; }
+    .bar h1 { flex: 1; min-width: 0; margin: 0; font-size: 1.2rem;
+              white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .icon-button {
+      flex: none; min-width: 2.8rem; height: 2.8rem; margin: 0; padding: 0 .6rem;
+      border: 1px solid #bbb; border-radius: .4rem; background: #fff; font-size: 1.15rem;
     }
     a { color: #174ea6; }
     small, .hint, .summary, .meta, .note { color: #555; }
-    .map { height: 18rem; margin-top: 1rem; border: 1px solid #ccc; border-radius: .3rem; }
+    .map { min-height: 12rem; border: 1px solid #ccc; border-radius: .4rem; }
     {% block style %}{% endblock %}
   </style>
 </head>

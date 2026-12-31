@@ -1,68 +1,57 @@
 {% extends "base.html" %}
 
 {% block title %}{{ t.title }} — {{ from.text }} → {{ to.text }}{% endblock %}
-{% block max_width %}48rem{% endblock %}
+
+{% macro short(place) -%}{{ place.split(",")[0] }}{%- endmacro %}
 
 {% block style %}
-    h1 { font-size: 1.6rem; }
-    .actions a { margin-right: 1.2rem; }
-    .trip {
-      margin: .7rem 0;
-      border-left: 8px solid #b38600;
-      border-bottom: 1px solid #ddd;
-      background: #fff9e6;
-    }
-    .trip.realtime { border-left-color: #16833b; background: #eff9f1; }
+    .bar a.icon-button { display: inline-grid; place-items: center; color: inherit; text-decoration: none; }
+    .sub { margin: 0 0 .3rem; font-size: .85rem; color: #555; }
+    .trip { margin: .3rem 0; border: 1px solid #ddd; border-left: 6px solid #b38600; border-radius: .4rem; background: #fff; }
+    .trip.realtime { border-left-color: #1e9e45; }
     .trip > summary {
-      display: flex;
+      display: grid;
+      grid-template-columns: 4.2rem minmax(0, 1fr) auto;
       align-items: center;
-      gap: 1rem;
-      padding: 1rem;
+      gap: .6rem;
+      padding: .4rem .6rem;
+      min-height: 3.4rem;
       cursor: pointer;
       list-style: none;
     }
     .trip > summary::-webkit-details-marker { display: none; }
-    .trip > summary:hover { filter: brightness(.97); }
-    .trip[open] > summary { border-bottom: 1px dashed #ccc; }
-    .time { min-width: 4.3rem; font-size: 1.5rem; font-weight: 700; }
-    .details { min-width: 0; }
-    .route { font-size: 1.05rem; }
-    .meta { margin-top: .2rem; font-size: .92rem; }
-    .status { margin-left: auto; display: flex; align-items: center; gap: .4rem; font-size: 1.3rem; }
-    .dot {
-      display: inline-block;
-      width: .9rem;
-      height: .9rem;
-      border-radius: 50%;
-      border: 1px solid rgba(0, 0, 0, .35);
+    .trip[open] > summary { background: #f3f6fb; }
+    .time { font-size: 1.45rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .legs-line { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
+    .meta { font-size: .85rem; color: #555; margin-top: .1rem; }
+    .badge {
+      display: inline-block; min-width: 1.9rem; padding: .05rem .35rem; border-radius: .25rem;
+      color: #fff; background: var(--colour, #666); text-align: center; font-weight: 700;
     }
+    .walk { font-size: .85rem; color: #555; white-space: nowrap; }
+    .sep { color: #aaa; }
+    .side { display: flex; align-items: center; gap: .4rem; }
+    .chevron { color: #888; transition: transform .15s; }
+    .trip[open] .chevron { transform: rotate(90deg); }
+    .dot { display: inline-block; width: .9rem; height: .9rem; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .35); }
     .dot.realtime { background: #1e9e45; }
     .dot.no-realtime { background: #f2c200; }
-    .explanation { padding: .2rem 1rem 1rem; }
-    .steps { margin: .5rem 0 0; padding: 0; list-style: none; }
-    .steps li {
-      position: relative;
-      padding: .35rem 0 .35rem 1.6rem;
-      border-left: 4px solid var(--colour, #666);
-      margin-left: .4rem;
-      padding-left: 1rem;
+
+    .explanation {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: .6rem;
+      padding: .4rem .6rem .6rem;
     }
+    @media (max-width: 640px) { .explanation { grid-template-columns: 1fr; } }
+    .steps { margin: 0; padding: 0; list-style: none; font-size: .92rem; }
+    .steps li { padding: .25rem 0 .25rem .7rem; margin-left: .3rem; border-left: 4px solid var(--colour, #888); }
     .steps li.foot { border-left-style: dotted; }
     .steps li.endpoint { border-left-color: transparent; font-weight: 600; }
-    .steps .step-meta { color: #555; font-size: .9rem; }
-    .badge {
-      display: inline-block;
-      min-width: 1.6rem;
-      padding: 0 .35rem;
-      border-radius: .25rem;
-      color: #fff;
-      background: var(--colour, #666);
-      text-align: center;
-      font-weight: 700;
-    }
-    .trip .map { height: 16rem; }
-    .empty { padding: 1rem; background: #f2f2f2; }
-    .legend { display: flex; gap: 1.2rem; align-items: center; font-size: .9rem; color: #555; }
+    .step-meta { color: #555; font-size: .85rem; }
+    .trip .map { height: 15rem; }
+    .empty { padding: 1rem; background: #f2f2f2; border-radius: .4rem; }
+    .foot-note { display: flex; flex-wrap: wrap; gap: 1rem; margin: .5rem 0; font-size: .85rem; color: #555; }
 {% endblock %}
 
 {% macro colour(mode) -%}
@@ -78,24 +67,20 @@
 {%- endmacro %}
 
 {% block body %}
-  <h1>{{ from.text }} → {{ to.text }}</h1>
-  <p class="summary">
+  <header class="bar">
+    <a class="icon-button" href="./?{{ change_query | urlencode }}"
+       aria-label="{{ t.change_search }}" title="{{ t.change_search }}">←</a>
+    <h1>{{ short(from.text) }} → {{ short(to.text) }}</h1>
+    <a class="icon-button" href="trips?{{ return_query | urlencode }}"
+       title="{{ t.return_trip }}">{{ t.return_trip }}</a>
+  </header>
+  <p class="sub">
     {% if when == "depart" %}{{ t.depart_at }} {{ time | hhmm }} ·
     {% elif when == "arrive" %}{{ t.arrive_by }} {{ time | hhmm }} ·
     {% endif %}
-    {{ t.max_walk_summary }} {{ limits.max_walk_distance_m }} m /
-    {{ limits.max_walk_minutes }} {{ t.minutes }} ·
-    {{ limits.within_minutes }} {{ t.before_summary if when == "arrive" else t.ahead_summary }}
+    {{ t.walk_short }} ≤ {{ limits.max_walk_distance_m }} m / {{ limits.max_walk_minutes }} {{ t.minutes }}
+    {% if trips %}· {{ t.click_for_details }}{% endif %}
   </p>
-  <p class="actions">
-    <a href="./?{{ change_query | urlencode }}">{{ t.change_search }}</a>
-    <a href="trips?{{ return_query | urlencode }}">{{ t.return_trip }}</a>
-  </p>
-  <p class="legend">
-    <span>{{ dot(true) }} {{ t.status_realtime }}</span>
-    <span>{{ dot(false) }} {{ t.status_no_realtime }}</span>
-  </p>
-  {% if trips %}<p class="hint">{{ t.click_for_details }}</p>{% endif %}
 
   {% for trip in trips %}
     {% set first = trip.first_transit %}
@@ -103,59 +88,54 @@
              data-index="{{ loop.index0 }}"{% if detail == "detailed" %} open{% endif %}>
       <summary>
         <div class="time">{{ (first.start_time if first else trip.leave_by) | hhmm }}</div>
-        <div class="details">
-          <div class="route"><strong>
-            {%- if first -%}
-              {{ first.mode_label }} {{ first.line or "" }}
-              {%- if first.destination %} {{ t.towards }} {{ first.destination }}{% endif %}
-            {%- else -%}
-              {{ t.walk_all_the_way }}
-            {%- endif -%}
-          </strong></div>
+        <div>
+          <div class="legs-line">
+            {%- for leg in trip.legs %}
+              {%- if not loop.first %}<span class="sep">›</span>{% endif %}
+              {%- if leg.mode == "foot" %}
+                <span class="walk">🚶{{ leg.minutes }}</span>
+              {%- else %}
+                <span class="badge" style="--colour: {{ colour(leg.mode) }}"
+                      title="{{ leg.mode_label }} {{ leg.line or '' }}">{{ leg.line or leg.mode_label }}</span>
+              {%- endif %}
+            {%- endfor %}
+          </div>
           <div class="meta">
-            {% if first %}{{ first.from_name }}{% if first.platform %} · {{ t.platform }} {{ first.platform }}{% endif %} · {% endif %}
-            {{ t.leave_by }} {{ trip.leave_by | hhmm }} ·
-            {{ t.arrive }} {{ trip.arrive | hhmm }}
-            ({{ trip.duration_minutes }} {{ t.minutes }}{% if trip.transfers %}, {{ trip.transfers }} {{ t.transfer | lower if trip.transfers == 1 else t.transfers }}{% endif %})
+            {% if first %}{{ first.from_name }} · {% endif %}{{ t.leave_by }} {{ trip.leave_by | hhmm }}
+            · {{ t.arrive }} {{ trip.arrive | hhmm }} · {{ trip.duration_minutes }} {{ t.minutes }}
           </div>
         </div>
-        <span class="status">{{ dot(trip.realtime) }}</span>
+        <div class="side">{{ dot(trip.realtime) }}<span class="chevron">›</span></div>
       </summary>
 
       <div class="explanation">
         <ol class="steps">
-          <li class="endpoint">
-            {{ trip.leave_by | hhmm }} · {{ t.start_from }} {{ from.text }}
-          </li>
+          <li class="endpoint">{{ trip.leave_by | hhmm }} · {{ t.start_from }} {{ from.text }}</li>
           {% for leg in trip.legs %}
             {% if leg.mode == "foot" %}
-              <li class="foot" style="--colour: #888">
+              <li class="foot">
                 {% if leg.transfer %}<em>{{ t.transfer }}:</em> {% endif %}
                 🚶 {{ t.walk_verb }} {{ leg.minutes }} {{ t.minutes }} ({{ leg.distance_m }} m)
                 {{ t.to_place }} <strong>{{ leg.to_name }}</strong>
               </li>
             {% else %}
-              {% if leg.transfer %}
-                <li class="foot" style="--colour: #888"><em>{{ t.transfer }}</em></li>
-              {% endif %}
+              {% if leg.transfer %}<li class="foot"><em>{{ t.transfer }}</em></li>{% endif %}
               <li style="--colour: {{ colour(leg.mode) }}">
                 {{ dot(leg.realtime) }}
+                <strong>{{ leg.start_time | hhmm }}</strong>
                 {{ t.take }} {{ leg.mode_label | lower }}
-                <span class="badge">{{ leg.line or "?" }}</span>
+                <span class="badge" style="--colour: {{ colour(leg.mode) }}">{{ leg.line or "?" }}</span>
                 {% if leg.destination %}{{ t.towards }} {{ leg.destination }}{% endif %}
                 {{ t.from_place }} <strong>{{ leg.from_name }}</strong>
                 {%- if leg.platform %} ({{ t.platform | lower }} {{ leg.platform }}){% endif %}
-                {{ t.at }} {{ leg.start_time | hhmm }}
                 <div class="step-meta">
-                  {{ t.get_off }} <strong>{{ leg.to_name }}</strong> {{ t.at }} {{ leg.end_time | hhmm }}
+                  {{ t.get_off }} <strong>{{ leg.to_name }}</strong> {{ leg.end_time | hhmm }}
                   · {{ leg.stops }} {{ t.stops }} · {{ leg.minutes }} {{ t.minutes }}
                 </div>
               </li>
             {% endif %}
           {% endfor %}
-          <li class="endpoint">
-            {{ trip.arrive | hhmm }} · {{ t.arrived }} {{ to.text }}
-          </li>
+          <li class="endpoint">{{ trip.arrive | hhmm }} · {{ t.arrived }} {{ to.text }}</li>
         </ol>
         <div class="map" id="map-{{ loop.index0 }}"></div>
       </div>
@@ -164,12 +144,14 @@
     <p class="empty">{{ t.no_trips }}</p>
   {% endfor %}
 
-  {% if hidden_trips %}
-    <p class="hint">
-      {{ hidden_trips }} {{ t.hidden_trips }}
-      <a href="trips?{{ show_all_query | urlencode }}">{{ t.show_all }}</a>
-    </p>
-  {% endif %}
+  <div class="foot-note">
+    <span>{{ dot(true) }} {{ t.status_realtime }}</span>
+    <span>{{ dot(false) }} {{ t.status_no_realtime }}</span>
+    {% if hidden_trips %}
+      <span>{{ hidden_trips }} {{ t.hidden_trips }}
+        <a href="trips?{{ show_all_query | urlencode }}">{{ t.show_all }}</a></span>
+    {% endif %}
+  </div>
 {% endblock %}
 
 {% block scripts %}
@@ -212,7 +194,17 @@
 
     for (const details of document.querySelectorAll("details.trip")) {
       if (details.open) drawTrip(details);
-      details.addEventListener("toggle", () => { if (details.open) drawTrip(details); });
+      details.addEventListener("toggle", () => {
+        if (!details.open) return;
+        // Bare én åpen om gangen, og rull den til toppen – viktig på liten skjerm.
+        if ({{ (detail != "detailed") | tojson }}) {
+          for (const other of document.querySelectorAll("details.trip[open]")) {
+            if (other !== details) other.open = false;
+          }
+          details.scrollIntoView({ block: "start", behavior: "smooth" });
+        }
+        drawTrip(details);
+      });
     }
   </script>
 {% endblock %}
