@@ -124,32 +124,6 @@
     }
     .numbers button { margin: 0; height: 2.7rem; border: 1px solid #999; border-radius: .4rem; background: #fff; }
 
-    /* Når skjermtastaturet er oppe: feltet og forslagene legges øverst. */
-    body.typing .place.active {
-      position: fixed; top: 0; left: 0; right: 0; z-index: 1900;
-      padding: .4rem .6rem; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .25);
-    }
-    body.typing .place.active .suggestions {
-      position: static; box-shadow: none;
-      max-height: calc(100vh - var(--osk-height, 0px) - 4.2rem);
-    }
-    #osk {
-      position: fixed; left: 0; right: 0; bottom: 0; z-index: 2000;
-      padding: .25rem; background: #d5d8dc; box-shadow: 0 -2px 8px rgba(0, 0, 0, .25);
-      user-select: none;
-    }
-    #osk[hidden] { display: none; }
-    #osk .row { display: flex; gap: .22rem; margin: .22rem 0; }
-    #osk button {
-      flex: 1 1 0; min-width: 0; height: 2.75rem; margin: 0; padding: 0;
-      border: 0; border-radius: .3rem; background: #fff; font-size: 1.15rem;
-      box-shadow: 0 1px 0 rgba(0, 0, 0, .3);
-    }
-    #osk button:active { background: #b7c9ec; }
-    #osk button.wide { flex-grow: 2; font-size: .95rem; }
-    #osk button.space { flex-grow: 5; font-size: .95rem; }
-    #osk button.done { background: #174ea6; color: #fff; }
-    #osk button[aria-pressed="true"] { background: #174ea6; color: #fff; }
 {% endblock %}
 
 {% macro place_field(name, label, letter, text, location) %}
@@ -185,6 +159,8 @@
 
 {% block body %}
   <header class="bar">
+    <a class="icon-button home-link" href="./?lang={{ lang }}"
+       aria-label="{{ t.home }}" title="{{ t.home }}">⌂</a>
     <h1>{{ t.title }}</h1>
     <button type="button" class="icon-button" id="open-settings"
             aria-label="{{ t.settings }}" title="{{ t.settings }}">⚙</button>
@@ -281,14 +257,13 @@
     <div class="numbers" id="numbers"></div>
   </dialog>
 
-  <div id="osk" hidden aria-hidden="true"></div>
+  {% include "_keyboard.html" %}
 {% endblock %}
 
 {% block scripts %}
   <script>
     const STORAGE_KEY = "entur.from";
     const HISTORY_KEY = "entur.history";
-    const KEYBOARD_KEY = "entur.keyboard";
     const messages = {{ {
       "selected": t.selected,
       "noMatches": t.no_matches,
@@ -588,112 +563,6 @@
         },
       };
     }
-
-    // ---------- Skjermtastatur (norsk) ----------
-    const keyboard = (() => {
-      const element = document.getElementById("osk");
-      const rows = [
-        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "⌫"],
-        ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "å"],
-        ["a", "s", "d", "f", "g", "h", "j", "k", "l", "ø", "æ"],
-        ["⇧", "z", "x", "c", "v", "b", "n", "m", ",", ".", "-"],
-        ["clear", "space", "done"],
-      ];
-      let target = null;
-      let targetContainer = null;
-      let shift = false;
-
-      for (const row of rows) {
-        const rowEl = document.createElement("div");
-        rowEl.className = "row";
-        for (const key of row) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.dataset.key = key;
-          button.textContent = { clear: "✕", space: messages.space, done: messages.done }[key] || key;
-          if (key === "clear" || key === "⌫" || key === "⇧") button.classList.add("wide");
-          if (key === "space") button.classList.add("space");
-          if (key === "done") button.classList.add("wide", "done");
-          // Hold fokus i tekstfeltet.
-          button.addEventListener("pointerdown", (event) => event.preventDefault());
-          button.addEventListener("click", () => press(key));
-          rowEl.appendChild(button);
-        }
-        element.appendChild(rowEl);
-      }
-
-      function refreshShift() {
-        for (const button of element.querySelectorAll("button")) {
-          const key = button.dataset.key;
-          if (key.length === 1 && key.toLowerCase() !== key.toUpperCase()) {
-            button.textContent = shift ? key.toUpperCase() : key;
-          }
-          if (key === "⇧") button.setAttribute("aria-pressed", String(shift));
-        }
-      }
-
-      function press(key) {
-        if (!target) return;
-        if (key === "done") return hide();
-        if (key === "⇧") { shift = !shift; return refreshShift(); }
-
-        const start = target.selectionStart ?? target.value.length;
-        const end = target.selectionEnd ?? target.value.length;
-        if (key === "⌫") {
-          if (start !== end) target.setRangeText("", start, end, "end");
-          else if (start > 0) target.setRangeText("", start - 1, start, "end");
-        } else if (key === "clear") {
-          target.value = "";
-        } else {
-          const text = key === "space" ? " " : (shift ? key.toUpperCase() : key);
-          target.setRangeText(text, start, end, "end");
-          if (shift && key !== "space") { shift = false; refreshShift(); }
-        }
-        if (!target.value) { shift = true; refreshShift(); }
-        target.focus();
-        target.dispatchEvent(new Event("input"));
-      }
-
-      function show(input, container) {
-        if (target && target !== input) hide();
-        target = input;
-        targetContainer = container;
-        input.setAttribute("inputmode", "none");
-        element.hidden = false;
-        element.setAttribute("aria-hidden", "false");
-        document.body.style.setProperty("--osk-height", element.offsetHeight + "px");
-        document.body.classList.add("typing");
-        container.classList.add("active");
-        shift = !input.value;
-        refreshShift();
-        input.focus();
-        // Marker teksten, så første tastetrykk erstatter den.
-        input.select();
-      }
-
-      function hide() {
-        if (target) target.removeAttribute("inputmode");
-        if (targetContainer) targetContainer.classList.remove("active");
-        target = null;
-        targetContainer = null;
-        element.hidden = true;
-        element.setAttribute("aria-hidden", "true");
-        document.body.classList.remove("typing");
-      }
-
-      // Skjul når fokus flyttes til noe annet enn tastaturet.
-      document.addEventListener("focusin", (event) => {
-        if (target && event.target !== target && !element.contains(event.target)) hide();
-      });
-
-      return {
-        show,
-        hide,
-        isOpenFor: (input) => target === input && !element.hidden,
-        preferred: () => localStorage.getItem(KEYBOARD_KEY) === "on",
-        setPreferred: (on) => localStorage.setItem(KEYBOARD_KEY, on ? "on" : "off"),
-      };
-    })();
 
     const fields = {};
     for (const container of document.querySelectorAll(".place")) {

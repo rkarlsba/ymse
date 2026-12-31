@@ -5,7 +5,6 @@
 {% macro short(place) -%}{{ place.split(",")[0] }}{%- endmacro %}
 
 {% block style %}
-    .bar a.icon-button { display: inline-grid; place-items: center; color: inherit; text-decoration: none; }
     .sub { margin: 0 0 .3rem; font-size: .85rem; color: #555; }
     .trip { margin: .3rem 0; border: 1px solid #ddd; border-left: 6px solid #b38600; border-radius: .4rem; background: #fff; }
     .trip.realtime { border-left-color: #1e9e45; }
@@ -68,7 +67,7 @@
 
 {% block body %}
   <header class="bar">
-    <a class="icon-button" href="./?{{ change_query | urlencode }}"
+    <a class="icon-button" href="reise?{{ change_query | urlencode }}"
        aria-label="{{ t.change_search }}" title="{{ t.change_search }}">←</a>
     <h1>{{ short(from.text) }} → {{ short(to.text) }}</h1>
     <a class="icon-button" href="trips?{{ return_query | urlencode }}"

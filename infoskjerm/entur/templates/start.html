@@ -1,0 +1,218 @@
+{% extends "base.html" %}
+
+{% block title %}{{ t.home }}{% endblock %}
+
+{% block style %}
+    html { background: #020a14; }
+    body { display: flex; flex-direction: column; gap: .5rem; background: #020a14; color: #e8eef5; }
+    .weather {
+      position: relative;
+      flex: none;
+      height: 50vh;
+      margin: 0;
+      padding: 0;
+      border: 1px solid #1e2a3a;
+      border-radius: .5rem;
+      background: #020a14;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .weather img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .weather .hint {
+      position: absolute; right: .4rem; bottom: .3rem;
+      padding: .1rem .5rem; border-radius: 1rem;
+      background: rgba(30, 42, 58, .85); color: #c9d4e0; font-size: .8rem;
+    }
+    .weather .error { position: absolute; inset: 0; display: grid; place-items: center; color: #b00; }
+    .apps {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+      grid-auto-rows: minmax(5rem, auto);
+      align-content: start;
+      gap: .6rem;
+    }
+    .app {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
+      border: 1px solid #2f5fb3; border-radius: .6rem; background: #12305f; color: #fff; text-decoration: none;
+      font-size: 1.15rem; font-weight: 600;
+    }
+    .app:active { filter: brightness(.9); }
+    .app .icon { font-size: 2rem; line-height: 1; }
+    .credit { margin: 0; font-size: .75rem; color: #7d8a99; }
+    .credit a { color: inherit; }
+
+    /* Stedsvelger for været (fullskjerm, så skjermtastaturet kan brukes). */
+    #weather-picker {
+      position: fixed; inset: 0; z-index: 1800;
+      display: flex; flex-direction: column; gap: .4rem;
+      padding: .5rem .6rem; background: #020a14;
+    }
+    #weather-picker[hidden] { display: none; }
+    body.typing #weather-picker { bottom: var(--osk-height, 0px); box-shadow: none; }
+    .picker-row { display: flex; gap: .3rem; }
+    .picker-row input {
+      flex: 1; min-width: 0; height: 2.9rem; padding: 0 .6rem;
+      border: 1px solid #3a4a5e; border-radius: .4rem; font: inherit;
+      background: #0d1826; color: #e8eef5;
+    }
+    #weather-picker .icon-button { background: #0d1826; color: #e8eef5; border-color: #3a4a5e; }
+    body.typing #weather-picker.typing-target { background: #020a14; }
+    .suggestions { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+    .suggestions li { border-bottom: 1px solid #1e2a3a; }
+    .suggestions button {
+      width: 100%; min-height: 2.9rem; margin: 0; border: 0; padding: .35rem .6rem;
+      text-align: left; background: transparent; color: #e8eef5;
+    }
+    .suggestions button:hover, .suggestions button:focus { background: #12305f; }
+    .suggestions small { color: #8b9aab; }
+{% endblock %}
+
+{% block body %}
+  <button type="button" class="weather" id="weather" aria-label="{{ t.weather_hint }}">
+    <img id="meteogram" alt="">
+    <span class="hint">✎ <span id="weather-name"></span></span>
+  </button>
+
+  <nav class="apps">
+    <a class="app" href="reise?lang={{ lang }}"><span class="icon">🚌</span>{{ t.planner }}</a>
+  </nav>
+
+  <p class="credit">
+    <a href="https://www.yr.no/" target="_blank" rel="noopener">{{ t.weather_credit }}</a>
+  </p>
+
+  <div id="weather-picker" hidden>
+    <div class="picker-row">
+      <input id="weather-query" type="text" autocomplete="off"
+             placeholder="{{ t.weather_search }}" aria-label="{{ t.weather_search }}">
+      <button type="button" class="icon-button kbd-toggle" aria-label="⌨">⌨</button>
+      <button type="button" class="icon-button" id="close-picker" aria-label="{{ t.close }}">✕</button>
+    </div>
+    <ul class="suggestions" id="weather-results"></ul>
+  </div>
+
+  {% include "_keyboard.html" %}
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    const WEATHER_KEY = "entur.weather";
+    const DEFAULT_PLACE = { id: "1-73709", name: "Grefsen kirke" };
+    const LANG = {{ lang | tojson }};
+    const REFRESH_MS = 10 * 60 * 1000;
+    const messages = {{ {"hint": t.weather_hint, "noMatches": t.no_matches} | tojson }};
+
+    const img = document.getElementById("meteogram");
+    const picker = document.getElementById("weather-picker");
+    const query = document.getElementById("weather-query");
+    const results = document.getElementById("weather-results");
+
+    function currentPlace() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(WEATHER_KEY) || "null");
+        if (saved && /^\d+-\d+$/.test(saved.id)) return saved;
+      } catch (error) { /* ignorer ødelagt lagring */ }
+      return DEFAULT_PLACE;
+    }
+
+    function loadMeteogram() {
+      const place = currentPlace();
+      const url = new URL("weather/meteogram.svg", window.location.href);
+      url.search = "";
+      url.searchParams.set("id", place.id);
+      url.searchParams.set("lang", LANG);
+      url.searchParams.set("mode", "dark");
+      // Ny URL hvert tiende minutt, så nettleseren henter fersk graf.
+      url.searchParams.set("t", Math.floor(Date.now() / REFRESH_MS));
+      img.src = url;
+      img.alt = place.name;
+      document.getElementById("weather-name").textContent = place.name;
+    }
+
+    loadMeteogram();
+    setInterval(loadMeteogram, REFRESH_MS);
+
+    // ---------- Velg sted ----------
+    function openPicker() {
+      picker.hidden = false;
+      query.value = "";
+      results.replaceChildren();
+      query.focus();
+      if (keyboard.preferred() || matchMedia("(pointer: coarse)").matches) {
+        keyboard.show(query, picker);
+      }
+    }
+
+    function closePicker() {
+      keyboard.hide();
+      picker.hidden = true;
+    }
+
+    function choose(place) {
+      localStorage.setItem(WEATHER_KEY, JSON.stringify({ id: place.id, name: place.name }));
+      closePicker();
+      loadMeteogram();
+    }
+
+    let timer = null;
+    let controller = null;
+
+    async function search() {
+      const text = query.value.trim();
+      if (text.length < 2) { results.replaceChildren(); return; }
+      if (controller) controller.abort();
+      controller = new AbortController();
+      const url = new URL("weather/search", window.location.href);
+      url.search = "";
+      url.searchParams.set("q", text);
+      url.searchParams.set("lang", LANG);
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error("search failed");
+        const data = await response.json();
+        results.replaceChildren();
+        for (const place of data.places || []) {
+          const li = document.createElement("li");
+          const button = document.createElement("button");
+          button.type = "button";
+          const detail = document.createElement("small");
+          detail.textContent = place.detail ? " · " + place.detail : "";
+          button.append(place.name, detail);
+          button.addEventListener("pointerdown", (event) => event.preventDefault());
+          button.addEventListener("click", () => choose(place));
+          li.appendChild(button);
+          results.appendChild(li);
+        }
+        if (!results.children.length) {
+          const li = document.createElement("li");
+          li.textContent = messages.noMatches;
+          results.appendChild(li);
+        }
+      } catch (error) {
+        if (error.name !== "AbortError") results.textContent = messages.noMatches;
+      }
+    }
+
+    query.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(search, 350);
+    });
+    query.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch" || event.pointerType === "pen" || keyboard.preferred()) {
+        keyboard.show(query, picker);
+      }
+    });
+    picker.querySelector(".kbd-toggle").addEventListener("click", () => {
+      if (keyboard.isOpenFor(query)) {
+        keyboard.setPreferred(false);
+        keyboard.hide();
+      } else {
+        keyboard.setPreferred(true);
+        keyboard.show(query, picker);
+      }
+    });
+    document.getElementById("weather").addEventListener("click", openPicker);
+    document.getElementById("close-picker").addEventListener("click", closePicker);
+  </script>
+{% endblock %}

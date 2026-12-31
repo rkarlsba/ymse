@@ -4,6 +4,8 @@
 # Sjekke trikketider og sånt – reisesøk fra A til B via Entur.
 
 import os
+import re
+import time as time_module
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
 app = FastAPI(title="Kollektivreiser")
@@ -20,6 +22,11 @@ templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 ENTUR_URL = "https://api.entur.io/journey-planner/v3/graphql"
 GEOCODER_URL = "https://api.entur.io/geocoder/v1/autocomplete"
 ADDRESS_URL = "https://ws.geonorge.no/adresser/v1/sok"
+YR_SEARCH_URL = "https://www.yr.no/api/v0/locations/search"
+YR_METEOGRAM_URL = "https://www.yr.no/{lang}/innhold/{location_id}/meteogram.svg"
+YR_USER_AGENT = "infoskjerm-entur/1.0 (https://github.com/rkarlsba/ymse)"
+YR_LOCATION_ID = re.compile(r"^\d+-\d+$")
+METEOGRAM_CACHE_SECONDS = 300
 
 CLIENT_NAME = os.getenv("ET_CLIENT_NAME", "infoskjerm-entur")
 OSLO_TZ = ZoneInfo("Europe/Oslo")
@@ -54,6 +61,11 @@ TEXT = {
         "keyboard_space": "mellomrom",
         "history": "Tidligere brukt:",
         "settings": "Innstillinger",
+        "home": "Forside",
+        "planner": "Reiseplanlegger",
+        "weather_hint": "Trykk på grafen for å velge et annet sted",
+        "weather_search": "Søk etter sted for været",
+        "weather_credit": "Værvarsel fra Yr levert av NRK og Meteorologisk institutt",
         "walk_short": "gange",
         "window_short": "søk",
         "remove": "Fjern",
@@ -137,6 +149,11 @@ TEXT = {
         "keyboard_space": "space",
         "history": "Previously used:",
         "settings": "Settings",
+        "home": "Home",
+        "planner": "Journey planner",
+        "weather_hint": "Tap the graph to choose another place",
+        "weather_search": "Search for a weather location",
+        "weather_credit": "Weather forecast from Yr, delivered by NRK and the Norwegian Meteorological Institute",
         "walk_short": "walk",
         "window_short": "search",
         "remove": "Remove",
@@ -619,6 +636,120 @@ def simplify_trip(
 
 
 @app.get("/", response_class=HTMLResponse)
+async def start(request: Request, lang: str = Query("no")):
+    lang = normalise_language(lang)
+    return templates.TemplateResponse(
+        request,
+        "start.html",
+        {"lang": lang, "t": TEXT[lang]},
+    )
+
+
+# Enkel minnecache så infoskjermen ikke spør Yr oftere enn nødvendig.
+_meteogram_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
+
+
+def add_svg_viewbox(svg: str) -> str:
+    """Yr sitt SVG mangler viewBox, så det kan ikke skaleres uten denne."""
+    match = re.search(r"<svg\b[^>]*>", svg)
+    if not match or "viewBox" in match.group(0):
+        return svg
+    tag = match.group(0)
+    width = re.search(r'\bwidth="([\d.]+)"', tag)
+    height = re.search(r'\bheight="([\d.]+)"', tag)
+    if not width or not height:
+        return svg
+    new_tag = tag.replace(
+        "<svg",
+        f'<svg viewBox="0 0 {width.group(1)} {height.group(1)}" '
+        'preserveAspectRatio="xMidYMid meet"',
+        1,
+    )
+    return svg[: match.start()] + new_tag + svg[match.end():]
+
+
+@app.get("/weather/meteogram.svg")
+async def meteogram(
+    location_id: str = Query("1-73709", alias="id", max_length=20),
+    lang: str = Query("no"),
+    mode: str = Query("dark", pattern="^(light|dark)$"),
+):
+    """Yr sin værgraf (meteogram) for et sted, mellomlagret og skalerbar."""
+    if not YR_LOCATION_ID.match(location_id):
+        raise HTTPException(status_code=422, detail="Ugyldig sted-id")
+
+    yr_lang = "en" if normalise_language(lang) == "en" else "nb"
+    key = (location_id, yr_lang, mode)
+    cached = _meteogram_cache.get(key)
+
+    if not cached or time_module.monotonic() - cached[0] > METEOGRAM_CACHE_SECONDS:
+        url = YR_METEOGRAM_URL.format(lang=yr_lang, location_id=location_id)
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+                response = await client.get(
+                    url,
+                    params={"mode": mode} if mode == "dark" else None,
+                    headers={"User-Agent": YR_USER_AGENT},
+                )
+                response.raise_for_status()
+        except httpx.HTTPError as exc:
+            if cached:
+                svg = cached[1]
+                return Response(svg, media_type="image/svg+xml")
+            raise HTTPException(
+                status_code=502,
+                detail=f"Kunne ikke hente værgrafen: {exc}",
+            ) from exc
+        cached = (time_module.monotonic(), add_svg_viewbox(response.text))
+        _meteogram_cache[key] = cached
+
+    return Response(
+        cached[1],
+        media_type="image/svg+xml",
+        headers={"Cache-Control": f"public, max-age={METEOGRAM_CACHE_SECONDS}"},
+    )
+
+
+@app.get("/weather/search")
+async def weather_search(
+    q: str = Query(..., min_length=1, max_length=100),
+    lang: str = Query("no"),
+):
+    """Stedssøk hos Yr – gir sted-id-ene værgrafen trenger."""
+    yr_lang = "en" if normalise_language(lang) == "en" else "nb"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+            response = await client.get(
+                YR_SEARCH_URL,
+                params={"q": q, "language": yr_lang},
+                headers={"User-Agent": YR_USER_AGENT},
+            )
+            response.raise_for_status()
+            data = response.json()
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Kunne ikke søke hos Yr: {exc}",
+        ) from exc
+
+    places = []
+    for location in (data.get("_embedded") or {}).get("location") or []:
+        details = [
+            (location.get("category") or {}).get("name"),
+            (location.get("region") or {}).get("name"),
+            (location.get("country") or {}).get("name"),
+        ]
+        places.append(
+            {
+                "id": location.get("id"),
+                "name": location.get("name"),
+                "detail": ", ".join(part for part in details if part),
+            }
+        )
+    return {"places": places[:10]}
+
+
+@app.get("/reise", response_class=HTMLResponse)
 async def home(
     request: Request,
     lang: str = Query("no"),
