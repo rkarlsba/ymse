@@ -4,11 +4,10 @@ import asyncio
 import math
 import os
 from datetime import datetime, timedelta, timezone
+from html import escape as html_escape
 from typing import Any
 
 import httpx
-
-from html import escape
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
@@ -17,24 +16,204 @@ app = FastAPI(title="Nærliggende kollektivavganger")
 ENTUR_URL = "https://api.entur.io/journey-planner/v3/graphql"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 
-# Sett disse som miljøvariabler før oppstart.
-CLIENT_NAME = os.getenv("ET_CLIENT_NAME", "min-kollektivapp")
+CLIENT_NAME = os.getenv("ET_CLIENT_NAME", "infoskjerm-entur")
 USER_AGENT = os.getenv(
     "NOMINATIM_USER_AGENT",
-    "min-kollektivapp (kontakt: deg@example.com)",
+    "infoskjerm-entur/1.0 (kontakt: roy@karlsbakk.net)",
 )
 
-# En enkel cache unngår å geokode samme adresse hver gang.
 _geocode_cache: dict[str, tuple[float, float]] = {}
 
-# Grovt anslag: luftlinje * 1,3 blir anslått gangavstand.
+# Grovt anslag: luftlinjeavstand × 1,3.
 WALKING_DISTANCE_FACTOR = 1.3
 WALKING_SPEED_METERS_PER_MINUTE = 75  # 4,5 km/t
 MAX_STOPS_TO_CHECK = 25
 MAX_CONCURRENT_ENTUR_REQUESTS = 6
 
+# Destinasjoner vi regner som sentrum. Juster lista ved behov.
+OSLO_CENTRE_DESTINATIONS = {
+    "oslo s",
+    "oslo sentralstasjon",
+    "jernbanetorget",
+    "nationaltheatret",
+    "stortinget",
+    "oslo bussterminal",
+    "bussterminalen",
+    "grønland",
+    "brugata",
+    "tollboden",
+    "hausmanns gate",
+}
 
-async def geocode(client: httpx.AsyncClient, address: str) -> tuple[float, float]:
+TEXT = {
+    "no": {
+        "title": "Avganger i nærheten",
+        "intro": "Velg adresse og hvor langt du vil gå til et stoppested.",
+        "address": "Adresse",
+        "max_distance": "Maks gangavstand (meter)",
+        "max_walk_time": "Maks gåtid (minutter)",
+        "within": "Se etter avganger de neste (minutter)",
+        "direction": "Retning",
+        "all_directions": "Alle retninger",
+        "to_centre": "Til sentrum",
+        "from_centre": "Fra sentrum",
+        "colour_vision": "Fargevennlig visning",
+        "colour_vision_no": "Nei, vis farger",
+        "colour_vision_yes": "Ja, bruk symboler",
+        "detail": "Visning",
+        "summary": "Oppsummering",
+        "detailed": "Detaljert",
+        "submit": "Finn avganger",
+        "estimate_note": (
+            "Gangavstand og gåtid er anslag, ikke en beregnet gangrute."
+        ),
+        "no_stops": "Fant ingen stoppesteder innenfor ganggrensene.",
+        "no_departures": "Ingen avganger funnet med disse valgene.",
+        "change_search": "← Endre søk",
+        "max_walk": "Maks gange",
+        "searching": "Søker",
+        "minutes_ahead": "min framover",
+        "stop": "Stopp",
+        "walk": "gange",
+        "leave_by": "Gå hjemmefra senest",
+        "realtime": "Sanntidsinformasjon",
+        "no_realtime": "Ingen sanntidsinformasjon",
+        "centre_note": (
+            "Sentrum filtreres etter destinasjonsnavnet, med en liste over "
+            "sentrale Oslo-stopp."
+        ),
+        "transport": {
+            "tram": "trikk",
+            "bus": "buss",
+            "metro": "T-bane",
+            "rail": "tog",
+            "water": "båt",
+            "coach": "langdistansebuss",
+        },
+    },
+    "en": {
+        "title": "Nearby departures",
+        "intro": "Enter an address and how far you are willing to walk.",
+        "address": "Address",
+        "max_distance": "Maximum walking distance (metres)",
+        "max_walk_time": "Maximum walking time (minutes)",
+        "within": "Look for departures in the next (minutes)",
+        "direction": "Direction",
+        "all_directions": "All directions",
+        "to_centre": "Towards the city centre",
+        "from_centre": "Away from the city centre",
+        "colour_vision": "Colour-friendly display",
+        "colour_vision_no": "No, show colours",
+        "colour_vision_yes": "Yes, use symbols",
+        "detail": "Display",
+        "summary": "Summary",
+        "detailed": "Detailed",
+        "submit": "Find departures",
+        "estimate_note": (
+            "Walking distance and time are estimates, not a routed walking journey."
+        ),
+        "no_stops": "No stops found within the walking limits.",
+        "no_departures": "No departures found with these settings.",
+        "change_search": "← Change search",
+        "max_walk": "Maximum walk",
+        "searching": "Looking ahead",
+        "minutes_ahead": "minutes",
+        "stop": "Stop",
+        "walk": "walk",
+        "leave_by": "Leave by",
+        "realtime": "Real-time information",
+        "no_realtime": "No real-time information",
+        "centre_note": (
+            "Centre direction is estimated from the destination name and a list "
+            "of central Oslo stops."
+        ),
+        "transport": {
+            "tram": "tram",
+            "bus": "bus",
+            "metro": "metro",
+            "rail": "train",
+            "water": "boat",
+            "coach": "coach",
+        },
+    },
+}
+
+
+NEARBY_STOPS_QUERY = """
+query NearbyStops($lat: Float!, $lon: Float!, $distance: Float!) {
+  nearest(
+    latitude: $lat
+    longitude: $lon
+    maximumDistance: $distance
+    filterByPlaceTypes: [stopPlace]
+  ) {
+    edges {
+      node {
+        distance
+        place {
+          ... on StopPlace {
+            id
+            name
+            latitude
+            longitude
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+DEPARTURES_QUERY = """
+query StopDepartures($id: String!, $range: Int!, $count: Int!) {
+  stopPlace(id: $id) {
+    id
+    name
+    estimatedCalls(timeRange: $range, numberOfDepartures: $count) {
+      aimedDepartureTime
+      expectedDepartureTime
+      realtime
+      destinationDisplay {
+        frontText
+      }
+      serviceJourney {
+        id
+        journeyPattern {
+          line {
+            publicCode
+            name
+            transportMode
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def normalise_language(lang: str | None) -> str:
+    return "en" if (lang or "").lower().startswith("en") else "no"
+
+
+def validate_options(direction: str, detail: str) -> None:
+    if direction not in {"all", "to_centre", "from_centre"}:
+        raise HTTPException(
+            status_code=422,
+            detail="direction must be all, to_centre or from_centre",
+        )
+
+    if detail not in {"summary", "detailed"}:
+        raise HTTPException(
+            status_code=422,
+            detail="detail must be summary or detailed",
+        )
+
+
+async def geocode(
+    client: httpx.AsyncClient,
+    address: str,
+) -> tuple[float, float]:
     if address in _geocode_cache:
         return _geocode_cache[address]
 
@@ -90,13 +269,21 @@ async def entur_graphql(
     if result.get("errors"):
         raise HTTPException(
             status_code=502,
-            detail={"message": "Entur svarte med en GraphQL-feil", "errors": result["errors"]},
+            detail={
+                "message": "Entur svarte med en GraphQL-feil",
+                "errors": result["errors"],
+            },
         )
 
     return result["data"]
 
 
-def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+def haversine_meters(
+    lat1: float,
+    lon1: float,
+    lat2: float,
+    lon2: float,
+) -> float:
     """Luftlinjeavstand mellom to koordinater."""
     earth_radius = 6_371_000
     phi1 = math.radians(lat1)
@@ -106,7 +293,9 @@ def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
 
     a = (
         math.sin(delta_phi / 2) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
+        + math.cos(phi1)
+        * math.cos(phi2)
+        * math.sin(delta_lambda / 2) ** 2
     )
     return 2 * earth_radius * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
@@ -123,159 +312,159 @@ def parse_datetime(value: str | None) -> datetime | None:
     except ValueError:
         return None
 
-NEARBY_STOPS_QUERY = """
-query NearbyStops($lat: Float!, $lon: Float!, $distance: Float!) {
-  nearest(
-    latitude: $lat
-    longitude: $lon
-    maximumDistance: $distance
-    filterByPlaceTypes: [stopPlace]
-  ) {
-    edges {
-      node {
-        distance
-        place {
-          ... on StopPlace {
-            id
-            name
-            latitude
-            longitude
-          }
-        }
-      }
-    }
-  }
-}
-"""
 
-DEPARTURES_QUERY = """
-query StopDepartures($id: String!, $range: Int!, $count: Int!) {
-  stopPlace(id: $id) {
-    id
-    name
-    estimatedCalls(timeRange: $range, numberOfDepartures: $count) {
-      aimedDepartureTime
-      expectedDepartureTime
-      realtime
-      destinationDisplay {
-        frontText
-      }
-      serviceJourney {
-        id
-        journeyPattern {
-          line {
-            publicCode
-            name
-            transportMode
-          }
-        }
-      }
-    }
-  }
-}
-"""
+def is_centre_destination(destination: str | None) -> bool:
+    """Grovt anslag basert på destinasjonsnavn."""
+    if not destination:
+        return False
+
+    normalised = " ".join(destination.casefold().split())
+
+    return any(
+        central_name in normalised
+        for central_name in OSLO_CENTRE_DESTINATIONS
+    )
+
+
+def translated_mode(mode: str | None, lang: str) -> str | None:
+    if not mode:
+        return None
+
+    return TEXT[lang]["transport"].get(mode.casefold(), mode)
+
+
+def render_home(lang: str) -> HTMLResponse:
+    t = TEXT[lang]
+
+    html = f"""<!doctype html>
+<html lang="{lang}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{t["title"]}</title>
+  <style>
+    body {{
+      max-width: 42rem;
+      margin: 3rem auto;
+      padding: 0 1rem;
+      color: #222;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }}
+    label {{ display: block; margin-top: 1rem; }}
+    input, select, button {{
+      box-sizing: border-box;
+      width: 100%;
+      padding: .65rem;
+      margin-top: .25rem;
+      font: inherit;
+    }}
+    button {{ margin-top: 1.5rem; cursor: pointer; }}
+    small {{ color: #555; }}
+  </style>
+</head>
+<body>
+  <h1>{t["title"]}</h1>
+  <p>{t["intro"]}</p>
+
+  <form method="get" action="departures">
+    <label>
+      {t["address"]}
+      <input
+        type="text"
+        name="address"
+        value="Glads vei 64, Oslo, Norge"
+        required
+      >
+    </label>
+
+    <label>
+      {t["max_distance"]}
+      <input type="number" name="max_walk_distance_m"
+             value="1200" min="100" max="5000" required>
+    </label>
+
+    <label>
+      {t["max_walk_time"]}
+      <input type="number" name="max_walk_minutes"
+             value="20" min="1" max="90" required>
+    </label>
+
+    <label>
+      {t["within"]}
+      <input type="number" name="within_minutes"
+             value="90" min="5" max="360" required>
+    </label>
+
+    <label>
+      {t["direction"]}
+      <select name="direction">
+        <option value="all">{t["all_directions"]}</option>
+        <option value="to_centre">{t["to_centre"]}</option>
+        <option value="from_centre">{t["from_centre"]}</option>
+      </select>
+    </label>
+
+    <label>
+      {t["colour_vision"]}
+      <select name="colour_vision">
+        <option value="false">{t["colour_vision_no"]}</option>
+        <option value="true">{t["colour_vision_yes"]}</option>
+      </select>
+    </label>
+
+    <label>
+      {t["detail"]}
+      <select name="detail">
+        <option value="summary">{t["summary"]}</option>
+        <option value="detailed">{t["detailed"]}</option>
+      </select>
+    </label>
+
+    <label>
+      Language / Språk
+      <select name="lang">
+        <option value="no" {"selected" if lang == "no" else ""}>Norsk</option>
+        <option value="en" {"selected" if lang == "en" else ""}>English</option>
+      </select>
+    </label>
+
+    <label>
+      Avganger du rekker å gå til / Only departures you can reach
+      <select name="only_reachable">
+        <option value="true" selected>Ja / Yes</option>
+        <option value="false">Vis alle / Show all</option>
+      </select>
+    </label>
+
+    <button type="submit">{t["submit"]}</button>
+  </form>
+
+  <p><small>{t["estimate_note"]}</small></p>
+
+  <script>
+    const languageSelect = document.querySelector('select[name="lang"]');
+    languageSelect.addEventListener("change", () => {{
+      window.location.href = "?lang=" + encodeURIComponent(languageSelect.value);
+    }});
+  </script>
+</body>
+</html>"""
+
+    return HTMLResponse(content=html)
+
 
 @app.get("/", response_class=HTMLResponse)
-async def home():
-    return """
-    <!doctype html>
-    <html lang="no">
-    <head>
-      <meta charset="utf-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Kollektivavganger i nærheten</title>
-      <style>
-        body {
-          max-width: 42rem;
-          margin: 3rem auto;
-          padding: 0 1rem;
-          font: 1rem/1.5 sans-serif;
-          color: #222;
-        }
-        label { display: block; margin-top: 1rem; }
-        input, select, button {
-          box-sizing: border-box;
-          width: 100%;
-          padding: .65rem;
-          margin-top: .25rem;
-          font: inherit;
-        }
-        button { margin-top: 1.5rem; cursor: pointer; }
-        small { color: #555; }
-      </style>
-    </head>
-    <body>
-      <h1>Kollektivavganger i nærheten</h1>
-      <p>Velg adresse og hvor langt du vil gå til et stoppested.</p>
+async def home(
+    lang: str = Query("no"),
+):
+    return render_home(normalise_language(lang))
 
-      <form method="get" action="departures">
-        <label>
-          Adresse
-          <input
-            type="text"
-            name="address"
-            value="Glads vei 64, Oslo, Norge"
-            required
-          >
-        </label>
-
-        <label>
-          Maks gangavstand (meter)
-          <input
-            type="number"
-            name="max_walk_distance_m"
-            value="1000"
-            min="100"
-            max="5000"
-            required
-          >
-        </label>
-
-        <label>
-          Maks gåtid (minutter)
-          <input
-            type="number"
-            name="max_walk_minutes"
-            value="15"
-            min="1"
-            max="90"
-            required
-          >
-        </label>
-
-        <label>
-          Se etter avganger de neste (minutter)
-          <input
-            type="number"
-            name="within_minutes"
-            value="90"
-            min="5"
-            max="360"
-            required
-          >
-        </label>
-
-        <label>
-          Avganger du rekker å gå til
-          <select name="only_reachable">
-            <option value="true" selected>Ja</option>
-            <option value="false">Vis også avganger jeg kanskje ikke rekker</option>
-          </select>
-        </label>
-
-        <button type="submit">Finn avganger</button>
-      </form>
-
-      <p><small>
-        Gangavstand og gåtid er grove anslag, ikke en beregnet gangrute.
-      </small></p>
-    </body>
-    </html>
-    """
 
 def render_results_page(payload: dict[str, Any]) -> HTMLResponse:
-    def esc(value: Any) -> str:
-        return escape(str(value if value is not None else ""))
+    lang = payload["lang"]
+    t = TEXT[lang]
+    detailed = payload["detail"] == "detailed"
+    colour_vision = payload["colour_vision"]
 
     rows = []
 
@@ -286,29 +475,57 @@ def render_results_page(payload: dict[str, Any]) -> HTMLResponse:
         departure_text = (
             departure.astimezone().strftime("%H:%M") if departure else "—"
         )
-        leave_by_text = leave_by.astimezone().strftime("%H:%M") if leave_by else "—"
+        leave_by_text = (
+            leave_by.astimezone().strftime("%H:%M") if leave_by else "—"
+        )
 
         line = item.get("line") or item.get("line_name") or "?"
-        destination = item.get("destination") or "Ukjent retning"
-        realtime_text = " · sanntid" if item.get("realtime") else ""
+        destination = item.get("destination") or "—"
+        mode = item.get("transport_mode") or ""
+
+        if item.get("realtime"):
+            icon = "🙂" if colour_vision else "🟢"
+            status_text = t["realtime"]
+            status_class = "realtime"
+        else:
+            icon = "😐" if colour_vision else "🟡"
+            status_text = t["no_realtime"]
+            status_class = "no-realtime"
+
+        detail_html = ""
+        if detailed:
+            stop_name = html_escape(str(item.get("stop_name") or ""))
+            distance = html_escape(str(item.get("estimated_walk_distance_m", "")))
+            walk_minutes = html_escape(
+                str(item.get("estimated_walk_minutes", ""))
+            )
+
+            detail_html = f"""
+              <div class="meta">
+                {html_escape(t["stop"])}: {stop_name}
+                · ca. {distance} m, {walk_minutes} min {html_escape(t["walk"])}
+              </div>
+              <div class="meta">
+                {html_escape(t["leave_by"])} {html_escape(leave_by_text)}
+              </div>
+            """
 
         rows.append(
             f"""
             <article class="departure">
-              <div class="time">{esc(departure_text)}</div>
-              <div>
-                <div>
-                  <span class="line">{esc(line)}</span>
-                  <strong>{esc(destination)}</strong>
+              <div class="time">{html_escape(departure_text)}</div>
+              <div class="details">
+                <div class="route">
+                  <span class="line">{html_escape(str(line))}</span>
+                  <strong>{html_escape(str(destination))}</strong>
                 </div>
-                <div class="meta">
-                  {esc(item.get("transport_mode"))}
-                  · {esc(item.get("stop_name"))}
-                  · ca. {esc(item.get("estimated_walk_distance_m"))} m,
-                  {esc(item.get("estimated_walk_minutes"))} min gange
-                </div>
-                <div class="meta">
-                  Gå hjemmefra senest {esc(leave_by_text)}{realtime_text}
+                <div class="meta">{html_escape(mode)}</div>
+                {detail_html}
+                <div class="status {status_class}"
+                     aria-label="{html_escape(status_text)}"
+                     title="{html_escape(status_text)}">
+                  <span aria-hidden="true">{icon}</span>
+                  <span>{html_escape(status_text)}</span>
                 </div>
               </div>
             </article>
@@ -316,19 +533,41 @@ def render_results_page(payload: dict[str, Any]) -> HTMLResponse:
         )
 
     if rows:
-        results_html = "\\n".join(rows)
+        results_html = "\n".join(rows)
     else:
-        results_html = '<p class="empty">Ingen avganger funnet med disse valgene.</p>'
+        results_html = (
+            f'<p class="empty">{html_escape(t["no_departures"])}</p>'
+        )
 
-    address = esc(payload.get("address", ""))
+    address = html_escape(str(payload.get("address", "")))
     limits = payload.get("limits", {})
+    direction_label = {
+        "all": t["all_directions"],
+        "to_centre": t["to_centre"],
+        "from_centre": t["from_centre"],
+    }[payload["direction"]]
+
+    if lang == "no":
+        summary = (
+            f'{t["max_walk"]}: {limits["max_walk_distance_m"]} m / '
+            f'{limits["max_walk_minutes"]} min. '
+            f'{t["searching"]} {limits["within_minutes"]} '
+            f'{t["minutes_ahead"]}. {direction_label}.'
+        )
+    else:
+        summary = (
+            f'{t["max_walk"]}: {limits["max_walk_distance_m"]} m / '
+            f'{limits["max_walk_minutes"]} min. '
+            f'{t["searching"]} {limits["within_minutes"]} '
+            f'{t["minutes_ahead"]}. {direction_label}.'
+        )
 
     html = f"""<!doctype html>
-<html lang="no">
+<html lang="{lang}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Avganger nær {address}</title>
+  <title>{t["title"]} — {address}</title>
   <style>
     body {{
       max-width: 48rem;
@@ -356,39 +595,47 @@ def render_results_page(payload: dict[str, Any]) -> HTMLResponse:
       font-weight: 700;
     }}
     .meta {{ font-size: .9rem; margin-top: .2rem; }}
+    .status {{ margin-top: .35rem; font-size: .9rem; }}
+    .realtime {{ color: #147d32; }}
+    .no-realtime {{ color: #805b00; }}
     .empty {{ padding: 1rem; background: #f2f2f2; }}
+    a {{ color: #174ea6; }}
   </style>
 </head>
 <body>
-  <h1>Avganger nær {address}</h1>
-  <p class="summary">
-    Maks gange: {esc(limits.get("max_walk_distance_m"))} m /
-    {esc(limits.get("max_walk_minutes"))} min.
-    Søker {esc(limits.get("within_minutes"))} min framover.
-  </p>
-  <p><a href="./">← Endre søk</a></p>
+  <h1>{t["title"]} — {address}</h1>
+  <p class="summary">{html_escape(summary)}</p>
+  <p><a href="./?lang={lang}">{t["change_search"]}</a></p>
   {results_html}
-  <p class="note">{esc(payload.get("walking_estimate", ""))}</p>
+  <p class="note">{html_escape(t["estimate_note"])}</p>
+  <p class="note">{html_escape(t["centre_note"])}</p>
 </body>
 </html>"""
 
     return HTMLResponse(content=html)
 
+
 @app.get("/departures")
 async def nearby_departures(
     request: Request,
-    address: str = Query("Glads vei 64, Oslo, Norge", min_length=3, max_length=250),
-    max_walk_distance_m: int = Query(1000, ge=100, le=5000),
-    max_walk_minutes: int = Query(15, ge=1, le=90),
+    address: str = Query(
+        "Glads vei 64, Oslo, Norge",
+        min_length=3,
+        max_length=250,
+    ),
+    max_walk_distance_m: int = Query(1200, ge=100, le=5000),
+    max_walk_minutes: int = Query(20, ge=1, le=90),
     within_minutes: int = Query(90, ge=5, le=360),
     only_reachable: bool = Query(True),
+    direction: str = Query("all"),
+    colour_vision: bool = Query(False),
+    detail: str = Query("summary"),
+    lang: str = Query("no"),
 ):
-    """
-    Finn avganger nær en adresse.
+    validate_options(direction, detail)
+    lang = normalise_language(lang)
+    t = TEXT[lang]
 
-    only_reachable=true skjuler avganger du trolig ikke rekker å gå til.
-    within_minutes angir hvor langt fram i tid appen skal lete etter avganger.
-    """
     timeout = httpx.Timeout(20.0)
 
     async with httpx.AsyncClient(timeout=timeout) as client:
@@ -400,7 +647,6 @@ async def nearby_departures(
             {
                 "lat": lat,
                 "lon": lon,
-                # Hent stopp i luftlinjeradius og filtrer etter ganganslaget etterpå.
                 "distance": float(max_walk_distance_m),
             },
         )
@@ -411,7 +657,12 @@ async def nearby_departures(
         for edge in edges:
             node = edge.get("node", {})
             place = node.get("place")
-            if not place or place.get("latitude") is None or place.get("longitude") is None:
+
+            if (
+                not place
+                or place.get("latitude") is None
+                or place.get("longitude") is None
+            ):
                 continue
 
             straight_line = haversine_meters(
@@ -439,21 +690,23 @@ async def nearby_departures(
                 }
             )
 
-        # Sjekk de nærmeste stoppene først, med en grense for antall API-kall.
         stops.sort(key=lambda stop: stop["distance_m"])
         stops = stops[:MAX_STOPS_TO_CHECK]
 
         if not stops:
             payload = {
                 "address": address,
+                "lang": lang,
+                "direction": direction,
+                "detail": detail,
+                "colour_vision": colour_vision,
                 "limits": {
                     "max_walk_distance_m": max_walk_distance_m,
                     "max_walk_minutes": max_walk_minutes,
                     "within_minutes": within_minutes,
-                    "only_reachable": only_reachable,
                 },
                 "departures": [],
-                "message": "Fant ingen stoppesteder innenfor ganggrensene.",
+                "message": t["no_stops"],
             }
 
             if "text/html" in request.headers.get("accept", ""):
@@ -463,10 +716,11 @@ async def nearby_departures(
         now = datetime.now(timezone.utc)
         latest_departure = now + timedelta(minutes=within_minutes)
         query_range_seconds = (within_minutes + max_walk_minutes) * 60
-
         semaphore = asyncio.Semaphore(MAX_CONCURRENT_ENTUR_REQUESTS)
 
-        async def fetch_stop_departures(stop: dict[str, Any]) -> list[dict[str, Any]]:
+        async def fetch_stop_departures(
+            stop: dict[str, Any],
+        ) -> list[dict[str, Any]]:
             async with semaphore:
                 data = await entur_graphql(
                     client,
@@ -483,6 +737,7 @@ async def nearby_departures(
                 return []
 
             results = []
+
             for call in stop_data.get("estimatedCalls", []):
                 departure_text = (
                     call.get("expectedDepartureTime")
@@ -504,6 +759,14 @@ async def nearby_departures(
                 pattern = journey.get("journeyPattern") or {}
                 line = pattern.get("line") or {}
                 destination = call.get("destinationDisplay") or {}
+                destination_name = destination.get("frontText")
+
+                goes_to_centre = is_centre_destination(destination_name)
+
+                if direction == "to_centre" and not goes_to_centre:
+                    continue
+                if direction == "from_centre" and goes_to_centre:
+                    continue
 
                 results.append(
                     {
@@ -512,17 +775,22 @@ async def nearby_departures(
                         "stop_name": stop_data.get("name") or stop["name"],
                         "line": line.get("publicCode"),
                         "line_name": line.get("name"),
-                        "transport_mode": line.get("transportMode"),
-                        "destination": destination.get("frontText"),
+                        "transport_mode": translated_mode(
+                            line.get("transportMode"),
+                            lang,
+                        ),
+                        "destination": destination_name,
                         "departure_time": departure_dt.isoformat(),
-                        "realtime": call.get("realtime"),
+                        "realtime": bool(call.get("realtime")),
                         "estimated_walk_distance_m": round(stop["distance_m"]),
-                        "estimated_walk_minutes": round(stop["walk_minutes"], 1),
+                        "estimated_walk_minutes": round(
+                            stop["walk_minutes"],
+                            1,
+                        ),
                         "leave_by": leave_by.isoformat(),
                         "can_catch": can_catch,
                     }
                 )
-
 
             return results
 
@@ -536,20 +804,22 @@ async def nearby_departures(
         for departure in stop_departures
     ]
 
-    # Samme tur kan være listet ved flere stopp langs ruta.
-    # Behold nærmeste stopp du rekker å gå til.
-    unique_departures = {}
+    # Samme serviceJourney kan vises ved flere stopp langs ruta.
+    # Behold den versjonen med nærmeste stopp til adressen.
+    unique_departures: dict[Any, dict[str, Any]] = {}
 
     for item in departures:
         journey_id = item.get("journey_id")
 
-        # Bruk tur-ID når den finnes. Ellers bruk en reserve-nøkkel.
-        key = journey_id or (
-            item.get("line"),
-            item.get("destination"),
-            item.get("departure_time"),
-            item.get("stop_id"),
-        )
+        if journey_id:
+            key = journey_id
+        else:
+            key = (
+                item.get("line"),
+                item.get("destination"),
+                item.get("departure_time"),
+                item.get("stop_id"),
+            )
 
         previous = unique_departures.get(key)
         if (
@@ -561,11 +831,9 @@ async def nearby_departures(
 
     departures = list(unique_departures.values())
 
-    # ID-en trengs bare internt til deduplisering.
     for item in departures:
         item.pop("journey_id", None)
 
-    # Tid først; ved lik tid prioriteres stoppet som er nærmest.
     departures.sort(
         key=lambda item: (
             item["departure_time"],
@@ -575,16 +843,17 @@ async def nearby_departures(
 
     payload = {
         "address": address,
+        "lang": lang,
+        "direction": direction,
+        "detail": detail,
+        "colour_vision": colour_vision,
         "limits": {
             "max_walk_distance_m": max_walk_distance_m,
             "max_walk_minutes": max_walk_minutes,
             "within_minutes": within_minutes,
             "only_reachable": only_reachable,
         },
-        "walking_estimate": (
-            "Gangavstand er anslått fra luftlinje × 1,3; "
-            "gangtid bruker 4,5 km/t. Dette er ikke en faktisk gangrute."
-        ),
+        "walking_estimate": t["estimate_note"],
         "stops_checked": len(stops),
         "departures": departures,
     }
