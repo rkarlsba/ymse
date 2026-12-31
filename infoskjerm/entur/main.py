@@ -4,6 +4,9 @@
 # Sjekke trikketider og sånt – reisesøk fra A til B via Entur.
 
 import os
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 import re
 import time as time_module
 from datetime import datetime, timedelta, timezone
@@ -64,6 +67,10 @@ TEXT = {
         "history": "Tidligere brukt:",
         "settings": "Innstillinger",
         "home": "Forside",
+        "news": "Nyheter",
+        "news_error": "Fikk ikke hentet nyhetene fra NRK akkurat nå.",
+        "article_error": "Fikk ikke hentet artikkelen.",
+        "news_source": "Kilde: NRK",
         "back": "Tilbake",
         "reload": "Oppdater",
         "planner": "Reiseplanlegger",
@@ -154,6 +161,10 @@ TEXT = {
         "history": "Previously used:",
         "settings": "Settings",
         "home": "Home",
+        "news": "News",
+        "news_error": "Could not fetch the news from NRK right now.",
+        "article_error": "Could not fetch the article.",
+        "news_source": "Source: NRK",
         "back": "Back",
         "reload": "Reload",
         "planner": "Journey planner",
@@ -515,6 +526,20 @@ def format_local_time(value: str | datetime | None) -> str:
 
 
 templates.env.filters["hhmm"] = format_local_time
+
+
+def format_short_datetime(value: str | None) -> str:
+    """«14:33» for i dag, ellers «29.12. 14:33»."""
+    parsed = parse_datetime(value)
+    if parsed is None:
+        return ""
+    local = parsed.astimezone(OSLO_TZ)
+    if local.date() == datetime.now(OSLO_TZ).date():
+        return local.strftime("%H:%M")
+    return f"{local.day}.{local.month}. {local:%H:%M}"
+
+
+templates.env.filters["short_datetime"] = format_short_datetime
 templates.env.filters["zip_labels"] = lambda values, suffix: [
     (value, f"{value}{suffix}") for value in values
 ]
@@ -759,6 +784,251 @@ async def weather_search(
             }
         )
     return {"places": places[:10]}
+
+
+# ---------- Nyheter fra NRK ----------
+
+NRK_FEEDS = {
+    "topp": ("Toppsaker", "https://www.nrk.no/toppsaker.rss"),
+    "siste": ("Siste", "https://www.nrk.no/nyheter/siste.rss"),
+    "oslo": ("Stor-Oslo", "https://www.nrk.no/stor-oslo/toppsaker.rss"),
+    "norge": ("Norge", "https://www.nrk.no/norge/toppsaker.rss"),
+    "verden": ("Verden", "https://www.nrk.no/urix/toppsaker.rss"),
+    "sport": ("Sport", "https://www.nrk.no/sport/toppsaker.rss"),
+}
+NRK_ARTICLE_PREFIX = "https://www.nrk.no/"
+NEWS_CACHE_SECONDS = 300
+ARTICLE_CACHE_SECONDS = 1800
+MEDIA_NS = "{http://search.yahoo.com/mrss/}"
+BROWSER_USER_AGENT = "Mozilla/5.0 (X11; Linux aarch64) infoskjerm-entur/1.0"
+
+_news_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_article_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def pick_image(item: ET.Element, wanted_width: int) -> str | None:
+    """Velg bildet i RSS-en som er nærmest ønsket bredde."""
+    images = []
+    for content in item.iter(f"{MEDIA_NS}content"):
+        if content.get("medium") != "image" or not content.get("url"):
+            continue
+        try:
+            width = int(content.get("width") or 0)
+        except ValueError:
+            width = 0
+        images.append((abs(width - wanted_width), content.get("url")))
+    return min(images)[1] if images else None
+
+
+def parse_nrk_feed(xml_text: str) -> list[dict[str, Any]]:
+    root = ET.fromstring(xml_text)
+    items = []
+    for item in root.iter("item"):
+        link = (item.findtext("link") or "").strip()
+        if not link.startswith(NRK_ARTICLE_PREFIX):
+            continue
+        published = None
+        try:
+            published = parsedate_to_datetime(item.findtext("pubDate") or "")
+        except (TypeError, ValueError):
+            pass
+        items.append(
+            {
+                "title": (item.findtext("title") or "").strip(),
+                "description": (item.findtext("description") or "").strip(),
+                "category": (item.findtext("category") or "").strip(),
+                "link": link,
+                "published": published.isoformat() if published else None,
+                "thumbnail": pick_image(item, 320),
+                "image": pick_image(item, 1200),
+            }
+        )
+    return items
+
+
+async def fetch_cached(
+    cache: dict[str, tuple[float, Any]],
+    key: str,
+    max_age: float,
+    fetch,
+) -> Any:
+    """Hent fra cache, eller fra nett. Ved nettfeil brukes gammel kopi om den finnes."""
+    cached = cache.get(key)
+    if cached and time_module.monotonic() - cached[0] < max_age:
+        return cached[1]
+    try:
+        value = await fetch()
+    except (httpx.HTTPError, ET.ParseError):
+        if cached:
+            return cached[1]
+        raise
+    cache[key] = (time_module.monotonic(), value)
+    return value
+
+
+class NrkArticleParser(HTMLParser):
+    """Plukker ut tittel, ingress og brødtekst fra en artikkel på nrk.no."""
+
+    BLOCK_TAGS = {"p", "h2", "h3", "li"}
+    SKIP_TAGS = {"script", "style", "figure", "aside", "noscript", "button", "svg", "form"}
+    SKIP_CLASSES = ("tip-box", "image-reveal", "related", "byline")
+    VOID_TAGS = {"br", "img", "hr", "meta", "link", "input", "source", "wbr"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.depth = 0
+        self.body_depth: int | None = None
+        self.skip_depth: int | None = None
+        self.block: list[str] | None = None
+        self.capture: str | None = None
+        self.title = ""
+        self.lead = ""
+        self.blocks: list[dict[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.VOID_TAGS:
+            return
+        self.depth += 1
+        classes = dict(attrs).get("class") or ""
+
+        if not self.title and tag == "h1" and "nrkno-article__title" in classes:
+            self.capture = "title"
+        elif not self.lead and tag == "p" and "nrkno-article__lead" in classes:
+            self.capture = "lead"
+
+        if self.body_depth is None and tag == "div" and "article-body" in classes.split():
+            self.body_depth = self.depth
+            return
+        if self.body_depth is None or self.skip_depth is not None:
+            return
+        if tag in self.SKIP_TAGS or any(name in classes for name in self.SKIP_CLASSES):
+            self.skip_depth = self.depth
+        elif tag in self.BLOCK_TAGS and self.block is None:
+            self.block = [tag, ""]
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.VOID_TAGS:
+            return
+        if self.capture == "title" and tag == "h1" or self.capture == "lead" and tag == "p":
+            self.capture = None
+
+        if self.body_depth is not None:
+            if self.skip_depth == self.depth:
+                self.skip_depth = None
+            elif self.block and tag == self.block[0] and self.skip_depth is None:
+                text = " ".join(self.block[1].split())
+                if text:
+                    self.blocks.append({"tag": tag, "text": text})
+                self.block = None
+            if self.depth == self.body_depth:
+                self.body_depth = None
+        self.depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self.capture == "title":
+            self.title += data
+        elif self.capture == "lead":
+            self.lead += data
+        if self.block is not None and self.skip_depth is None:
+            self.block[1] += data
+
+
+@app.get("/nyheter", response_class=HTMLResponse)
+async def news(
+    request: Request,
+    feed: str = Query("topp"),
+    lang: str = Query("no"),
+):
+    lang = normalise_language(lang)
+    if feed not in NRK_FEEDS:
+        feed = "topp"
+    feed_url = NRK_FEEDS[feed][1]
+
+    async def fetch() -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+            response = await client.get(feed_url, headers={"User-Agent": BROWSER_USER_AGENT})
+            response.raise_for_status()
+        return parse_nrk_feed(response.text)[:40]
+
+    error = False
+    try:
+        items = await fetch_cached(_news_cache, feed, NEWS_CACHE_SECONDS, fetch)
+    except (httpx.HTTPError, ET.ParseError):
+        items, error = [], True
+
+    return templates.TemplateResponse(
+        request,
+        "news.html",
+        {
+            "lang": lang,
+            "t": TEXT[lang],
+            "feeds": [(key, label) for key, (label, _) in NRK_FEEDS.items()],
+            "feed": feed,
+            "items": items,
+            "error": error,
+        },
+    )
+
+
+@app.get("/nyhet", response_class=HTMLResponse)
+async def news_article(
+    request: Request,
+    url: str = Query(..., max_length=500),
+    feed: str = Query("topp"),
+    lang: str = Query("no"),
+):
+    lang = normalise_language(lang)
+    # Bare nrk.no, så endepunktet ikke kan brukes til å hente vilkårlige adresser.
+    if not url.startswith(NRK_ARTICLE_PREFIX) or ".." in url:
+        raise HTTPException(status_code=422, detail="Bare artikler fra nrk.no")
+
+    async def fetch() -> dict[str, Any]:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0), follow_redirects=True
+        ) as client:
+            response = await client.get(url, headers={"User-Agent": BROWSER_USER_AGENT})
+            response.raise_for_status()
+        if not str(response.url).startswith(NRK_ARTICLE_PREFIX):
+            raise httpx.HTTPError("Omdirigert bort fra nrk.no")
+        parser = NrkArticleParser()
+        parser.feed(response.text)
+        return {
+            "title": " ".join(parser.title.split()),
+            "lead": " ".join(parser.lead.split()),
+            "blocks": parser.blocks,
+        }
+
+    error = False
+    try:
+        article = await fetch_cached(_article_cache, url, ARTICLE_CACHE_SECONDS, fetch)
+    except httpx.HTTPError:
+        article, error = {"title": "", "lead": "", "blocks": []}, True
+
+    # Hold artikkelcachen liten.
+    if len(_article_cache) > 100:
+        oldest = sorted(_article_cache, key=lambda key: _article_cache[key][0])[:50]
+        for key in oldest:
+            _article_cache.pop(key, None)
+
+    image = None
+    for item in (_news_cache.get(feed) or (0, []))[1]:
+        if item["link"] == url:
+            image = item["image"]
+            article = {**article, "title": article["title"] or item["title"]}
+            break
+
+    return templates.TemplateResponse(
+        request,
+        "article.html",
+        {
+            "lang": lang,
+            "t": TEXT[lang],
+            "feed": feed,
+            "article": article,
+            "image": image,
+            "error": error,
+        },
+    )
 
 
 @app.get("/reise", response_class=HTMLResponse)

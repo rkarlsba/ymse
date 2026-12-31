@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% import "_icons.html" as icons %}
+
+{% block title %}{{ t.news }}{% endblock %}
+
+{% block style %}
+    body { display: flex; flex-direction: column; max-width: 56rem; }
+    .tabs { display: flex; gap: .3rem; overflow-x: auto; padding-bottom: .3rem; flex: none; }
+    .tabs a {
+      flex: none; padding: .45rem .9rem; border: 1px solid var(--border); border-radius: 1.2rem;
+      color: var(--text); text-decoration: none; font-size: .95rem; background: var(--surface);
+    }
+    .tabs a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .list { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+    .item a {
+      display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: .7rem;
+      padding: .5rem .2rem; border-bottom: 1px solid var(--border-soft);
+      color: var(--text); text-decoration: none;
+    }
+    .item a:active { background: var(--hover); }
+    .item img, .item .noimg {
+      width: 7.5rem; height: 5rem; object-fit: cover; border-radius: .35rem; background: var(--surface-2);
+    }
+    .item h2 { margin: 0; font-size: 1.1rem; line-height: 1.25; }
+    .item p {
+      margin: .2rem 0 0; color: var(--muted); font-size: .92rem;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .item .meta { font-size: .8rem; color: var(--muted); margin-top: .15rem; }
+    .empty { padding: 1rem; background: var(--surface-2); border-radius: .4rem; }
+{% endblock %}
+
+{% block body %}
+  <header class="bar">
+    <button type="button" class="icon-button" onclick="goBack('./?lang={{ lang }}')"
+            aria-label="{{ t.back }}" title="{{ t.back }}">{{ icons.back() }}</button>
+    <a class="icon-button home-link" href="./?lang={{ lang }}" title="{{ t.home }}">
+      {{ icons.home() }}<span>{{ t.home }}</span>
+    </a>
+    <h1>{{ t.news }}</h1>
+    <button type="button" class="icon-button" onclick="location.reload()"
+            aria-label="{{ t.reload }}" title="{{ t.reload }}">{{ icons.reload() }}</button>
+  </header>
+
+  <nav class="tabs">
+    {% for key, label in feeds %}
+      <a href="nyheter?feed={{ key }}&amp;lang={{ lang }}"{% if key == feed %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+
+  {% if error %}<p class="empty">{{ t.news_error }}</p>{% endif %}
+
+  <ul class="list">
+    {% for item in items %}
+      <li class="item">
+        <a href="nyhet?{{ {'url': item.link, 'feed': feed, 'lang': lang} | urlencode }}">
+          {% if item.thumbnail %}<img src="{{ item.thumbnail }}" alt="" loading="lazy">{% else %}<span class="noimg"></span>{% endif %}
+          <div>
+            <h2>{{ item.title }}</h2>
+            {% if item.description %}<p>{{ item.description }}</p>{% endif %}
+            <div class="meta">{{ item.published | short_datetime }}{% if item.category %} · {{ item.category }}{% endif %}</div>
+          </div>
+        </a>
+      </li>
+    {% endfor %}
+  </ul>
+{% endblock %}

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% import "_icons.html" as icons %}
+
+{% block title %}{{ article.title or t.news }}{% endblock %}
+
+{% block style %}
+    body { max-width: 46rem; }
+    .bar { position: sticky; top: 0; background: var(--bg); z-index: 10; padding-bottom: .2rem; }
+    .hero { width: 100%; max-height: 42vh; object-fit: cover; border-radius: .5rem; display: block; margin: .3rem 0 .6rem; }
+    article h1 { font-size: 1.6rem; line-height: 1.2; margin: .2rem 0 .5rem; }
+    .lead { font-size: 1.2rem; line-height: 1.45; font-weight: 600; margin: 0 0 .8rem; }
+    article p, article li { font-size: 1.15rem; line-height: 1.55; margin: 0 0 .75rem; }
+    article h2, article h3 { font-size: 1.25rem; margin: 1.2rem 0 .4rem; }
+    article li { margin-left: 1.2rem; list-style: disc; display: list-item; }
+    .source { color: var(--muted); font-size: .85rem; margin: 1rem 0 2rem; }
+    .empty { padding: 1rem; background: var(--surface-2); border-radius: .4rem; }
+{% endblock %}
+
+{% block body %}
+  <header class="bar">
+    <button type="button" class="icon-button" onclick="goBack('nyheter?feed={{ feed }}&amp;lang={{ lang }}')"
+            aria-label="{{ t.back }}" title="{{ t.back }}">{{ icons.back() }}</button>
+    <a class="icon-button home-link" href="./?lang={{ lang }}" title="{{ t.home }}">
+      {{ icons.home() }}<span>{{ t.home }}</span>
+    </a>
+    <a class="icon-button home-link" href="nyheter?feed={{ feed }}&amp;lang={{ lang }}">{{ t.news }}</a>
+    <h1></h1>
+    <button type="button" class="icon-button" onclick="location.reload()"
+            aria-label="{{ t.reload }}" title="{{ t.reload }}">{{ icons.reload() }}</button>
+  </header>
+
+  {% if error %}
+    <p class="empty">{{ t.article_error }}</p>
+  {% else %}
+    <article>
+      {% if image %}<img class="hero" src="{{ image }}" alt="">{% endif %}
+      <h1>{{ article.title }}</h1>
+      {% if article.lead %}<p class="lead">{{ article.lead }}</p>{% endif %}
+      {% for block in article.blocks %}
+        {% if block.tag in ("h2", "h3") %}<h2>{{ block.text }}</h2>
+        {% elif block.tag == "li" %}<li>{{ block.text }}</li>
+        {% else %}<p>{{ block.text }}</p>{% endif %}
+      {% endfor %}
+    </article>
+  {% endif %}
+  <p class="source">{{ t.news_source }}</p>
+{% endblock %}
