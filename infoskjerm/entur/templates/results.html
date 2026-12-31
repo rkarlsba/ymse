@@ -1,0 +1,218 @@
+{% extends "base.html" %}
+
+{% block title %}{{ t.title }} — {{ from.text }} → {{ to.text }}{% endblock %}
+{% block max_width %}48rem{% endblock %}
+
+{% block style %}
+    h1 { font-size: 1.6rem; }
+    .actions a { margin-right: 1.2rem; }
+    .trip {
+      margin: .7rem 0;
+      border-left: 8px solid #b38600;
+      border-bottom: 1px solid #ddd;
+      background: #fff9e6;
+    }
+    .trip.realtime { border-left-color: #16833b; background: #eff9f1; }
+    .trip > summary {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      padding: 1rem;
+      cursor: pointer;
+      list-style: none;
+    }
+    .trip > summary::-webkit-details-marker { display: none; }
+    .trip > summary:hover { filter: brightness(.97); }
+    .trip[open] > summary { border-bottom: 1px dashed #ccc; }
+    .time { min-width: 4.3rem; font-size: 1.5rem; font-weight: 700; }
+    .details { min-width: 0; }
+    .route { font-size: 1.05rem; }
+    .meta { margin-top: .2rem; font-size: .92rem; }
+    .status { margin-left: auto; display: flex; align-items: center; gap: .4rem; font-size: 1.3rem; }
+    .dot {
+      display: inline-block;
+      width: .9rem;
+      height: .9rem;
+      border-radius: 50%;
+      border: 1px solid rgba(0, 0, 0, .35);
+    }
+    .dot.realtime { background: #1e9e45; }
+    .dot.no-realtime { background: #f2c200; }
+    .explanation { padding: .2rem 1rem 1rem; }
+    .steps { margin: .5rem 0 0; padding: 0; list-style: none; }
+    .steps li {
+      position: relative;
+      padding: .35rem 0 .35rem 1.6rem;
+      border-left: 4px solid var(--colour, #666);
+      margin-left: .4rem;
+      padding-left: 1rem;
+    }
+    .steps li.foot { border-left-style: dotted; }
+    .steps li.endpoint { border-left-color: transparent; font-weight: 600; }
+    .steps .step-meta { color: #555; font-size: .9rem; }
+    .badge {
+      display: inline-block;
+      min-width: 1.6rem;
+      padding: 0 .35rem;
+      border-radius: .25rem;
+      color: #fff;
+      background: var(--colour, #666);
+      text-align: center;
+      font-weight: 700;
+    }
+    .trip .map { height: 16rem; }
+    .empty { padding: 1rem; background: #f2f2f2; }
+    .legend { display: flex; gap: 1.2rem; align-items: center; font-size: .9rem; color: #555; }
+{% endblock %}
+
+{% macro colour(mode) -%}
+  {{ {"bus": "#e60000", "coach": "#e60000", "tram": "#0b91ef", "metro": "#ec700c",
+      "rail": "#003087", "water": "#682c88"}.get(mode, "#666") }}
+{%- endmacro %}
+
+{% macro dot(realtime) -%}
+  {%- set label = t.status_realtime if realtime else t.status_no_realtime -%}
+  <span class="dot {{ 'realtime' if realtime else 'no-realtime' }}"
+        role="img" aria-label="{{ label }}" title="{{ label }}"></span>
+  {%- if colour_vision %}<span aria-hidden="true">{{ "🙂" if realtime else "😐" }}</span>{% endif -%}
+{%- endmacro %}
+
+{% block body %}
+  <h1>{{ from.text }} → {{ to.text }}</h1>
+  <p class="summary">
+    {% if when == "depart" %}{{ t.depart_at }} {{ time | hhmm }} ·
+    {% elif when == "arrive" %}{{ t.arrive_by }} {{ time | hhmm }} ·
+    {% endif %}
+    {{ t.max_walk_summary }} {{ limits.max_walk_distance_m }} m /
+    {{ limits.max_walk_minutes }} {{ t.minutes }} ·
+    {{ limits.within_minutes }} {{ t.before_summary if when == "arrive" else t.ahead_summary }}
+  </p>
+  <p class="actions">
+    <a href="./?{{ change_query | urlencode }}">{{ t.change_search }}</a>
+    <a href="trips?{{ return_query | urlencode }}">{{ t.return_trip }}</a>
+  </p>
+  <p class="legend">
+    <span>{{ dot(true) }} {{ t.status_realtime }}</span>
+    <span>{{ dot(false) }} {{ t.status_no_realtime }}</span>
+  </p>
+  {% if trips %}<p class="hint">{{ t.click_for_details }}</p>{% endif %}
+
+  {% for trip in trips %}
+    {% set first = trip.first_transit %}
+    <details class="trip {{ 'realtime' if trip.realtime else 'no-realtime' }}"
+             data-index="{{ loop.index0 }}"{% if detail == "detailed" %} open{% endif %}>
+      <summary>
+        <div class="time">{{ (first.start_time if first else trip.leave_by) | hhmm }}</div>
+        <div class="details">
+          <div class="route"><strong>
+            {%- if first -%}
+              {{ first.mode_label }} {{ first.line or "" }}
+              {%- if first.destination %} {{ t.towards }} {{ first.destination }}{% endif %}
+            {%- else -%}
+              {{ t.walk_all_the_way }}
+            {%- endif -%}
+          </strong></div>
+          <div class="meta">
+            {% if first %}{{ first.from_name }}{% if first.platform %} · {{ t.platform }} {{ first.platform }}{% endif %} · {% endif %}
+            {{ t.leave_by }} {{ trip.leave_by | hhmm }} ·
+            {{ t.arrive }} {{ trip.arrive | hhmm }}
+            ({{ trip.duration_minutes }} {{ t.minutes }}{% if trip.transfers %}, {{ trip.transfers }} {{ t.transfer | lower if trip.transfers == 1 else t.transfers }}{% endif %})
+          </div>
+        </div>
+        <span class="status">{{ dot(trip.realtime) }}</span>
+      </summary>
+
+      <div class="explanation">
+        <ol class="steps">
+          <li class="endpoint">
+            {{ trip.leave_by | hhmm }} · {{ t.start_from }} {{ from.text }}
+          </li>
+          {% for leg in trip.legs %}
+            {% if leg.mode == "foot" %}
+              <li class="foot" style="--colour: #888">
+                {% if leg.transfer %}<em>{{ t.transfer }}:</em> {% endif %}
+                🚶 {{ t.walk_verb }} {{ leg.minutes }} {{ t.minutes }} ({{ leg.distance_m }} m)
+                {{ t.to_place }} <strong>{{ leg.to_name }}</strong>
+              </li>
+            {% else %}
+              {% if leg.transfer %}
+                <li class="foot" style="--colour: #888"><em>{{ t.transfer }}</em></li>
+              {% endif %}
+              <li style="--colour: {{ colour(leg.mode) }}">
+                {{ dot(leg.realtime) }}
+                {{ t.take }} {{ leg.mode_label | lower }}
+                <span class="badge">{{ leg.line or "?" }}</span>
+                {% if leg.destination %}{{ t.towards }} {{ leg.destination }}{% endif %}
+                {{ t.from_place }} <strong>{{ leg.from_name }}</strong>
+                {%- if leg.platform %} ({{ t.platform | lower }} {{ leg.platform }}){% endif %}
+                {{ t.at }} {{ leg.start_time | hhmm }}
+                <div class="step-meta">
+                  {{ t.get_off }} <strong>{{ leg.to_name }}</strong> {{ t.at }} {{ leg.end_time | hhmm }}
+                  · {{ leg.stops }} {{ t.stops }} · {{ leg.minutes }} {{ t.minutes }}
+                </div>
+              </li>
+            {% endif %}
+          {% endfor %}
+          <li class="endpoint">
+            {{ trip.arrive | hhmm }} · {{ t.arrived }} {{ to.text }}
+          </li>
+        </ol>
+        <div class="map" id="map-{{ loop.index0 }}"></div>
+      </div>
+    </details>
+  {% else %}
+    <p class="empty">{{ t.no_trips }}</p>
+  {% endfor %}
+
+  {% if hidden_trips %}
+    <p class="hint">
+      {{ hidden_trips }} {{ t.hidden_trips }}
+      <a href="trips?{{ show_all_query | urlencode }}">{{ t.show_all }}</a>
+    </p>
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    const FROM = {{ [from.latitude, from.longitude] | tojson }};
+    const TO = {{ [to.latitude, to.longitude] | tojson }};
+    const FROM_LABEL = {{ from.text | tojson }};
+    const TO_LABEL = {{ to.text | tojson }};
+    const TRIP_LEGS = {{ trips | map(attribute="legs") | list | tojson }};
+
+    function drawTrip(details) {
+      if (details.dataset.drawn) return;
+      details.dataset.drawn = "1";
+
+      const index = Number(details.dataset.index);
+      const map = makeMap(document.getElementById("map-" + index));
+      const bounds = L.latLngBounds([FROM, TO]);
+
+      for (const leg of TRIP_LEGS[index]) {
+        if (!leg.points.length) continue;
+        const foot = leg.mode === "foot";
+        L.polyline(leg.points, {
+          color: MODE_COLOURS[leg.mode] || "#444",
+          weight: foot ? 4 : 6,
+          dashArray: foot ? "4 8" : null,
+          opacity: .9,
+        }).bindTooltip(foot ? leg.mode_label : leg.mode_label + " " + (leg.line || ""))
+          .addTo(map);
+        if (!foot) {
+          placeMarker(leg.points[0], leg.from_name, "#fff").setStyle({ color: "#333", radius: 6 }).addTo(map);
+          placeMarker(leg.points[leg.points.length - 1], leg.to_name, "#fff").setStyle({ color: "#333", radius: 6 }).addTo(map);
+        }
+        leg.points.forEach((point) => bounds.extend(point));
+      }
+
+      placeMarker(FROM, "A: " + FROM_LABEL, "#16833b").addTo(map);
+      placeMarker(TO, "B: " + TO_LABEL, "#c5221f").addTo(map);
+      map.fitBounds(bounds, { padding: [20, 20] });
+    }
+
+    for (const details of document.querySelectorAll("details.trip")) {
+      if (details.open) drawTrip(details);
+      details.addEventListener("toggle", () => { if (details.open) drawTrip(details); });
+    }
+  </script>
+{% endblock %}

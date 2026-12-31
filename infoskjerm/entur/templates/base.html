@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ t.title }}{% endblock %}</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+        crossorigin="">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+          crossorigin=""></script>
+  <style>
+    body {
+      max-width: {% block max_width %}42rem{% endblock %};
+      margin: 2rem auto;
+      padding: 0 1rem;
+      color: #202124;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+    a { color: #174ea6; }
+    small, .hint, .summary, .meta, .note { color: #555; }
+    .map { height: 18rem; margin-top: 1rem; border: 1px solid #ccc; border-radius: .3rem; }
+    {% block style %}{% endblock %}
+  </style>
+</head>
+<body>
+{% block body %}{% endblock %}
+<script>
+  // Felles kartoppsett: OpenStreetMap-fliser via Leaflet.
+  const MODE_COLOURS = {
+    bus: "#e60000", coach: "#e60000", tram: "#0b91ef", metro: "#ec700c",
+    rail: "#003087", water: "#682c88", air: "#444", foot: "#666",
+  };
+
+  function makeMap(element) {
+    const map = L.map(element, { scrollWheelZoom: false });
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(map);
+    map.setView([59.91, 10.75], 11);
+    return map;
+  }
+
+  function placeMarker(latlng, letter, colour) {
+    return L.circleMarker(latlng, {
+      radius: 9, color: "#fff", weight: 2, fillColor: colour, fillOpacity: 1,
+    }).bindTooltip(letter, { permanent: false });
+  }
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,358 @@
+{% extends "base.html" %}
+
+{% block style %}
+    label { display: block; margin-top: 1rem; }
+    input, select, button {
+      box-sizing: border-box;
+      width: 100%;
+      padding: .65rem;
+      margin-top: .25rem;
+      font: inherit;
+    }
+    button { cursor: pointer; }
+    .suggestions {
+      margin: .35rem 0 0;
+      padding: 0;
+      list-style: none;
+      border: 1px solid #bbb;
+      border-radius: .3rem;
+      overflow: hidden;
+    }
+    .suggestions:empty { display: none; }
+    .suggestions button {
+      display: block;
+      margin: 0;
+      border: 0;
+      border-bottom: 1px solid #ddd;
+      padding: .7rem;
+      text-align: left;
+      background: white;
+    }
+    .suggestions button:hover,
+    .suggestions button:focus { background: #eef4ff; }
+    .place-status { min-height: 1.5em; }
+    .swap { margin-top: 1rem; }
+    dialog { max-width: 32rem; width: 90%; border: 1px solid #999; border-radius: .5rem; }
+    dialog::backdrop { background: rgba(0, 0, 0, .35); }
+    dialog h2 { margin-top: 0; font-size: 1.2rem; }
+    .numbers {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(4.2rem, 1fr));
+      gap: .4rem;
+      max-height: 55vh;
+      overflow-y: auto;
+    }
+    .numbers button { margin: 0; padding: .5rem .2rem; }
+    .dialog-actions { display: flex; gap: .5rem; margin-top: 1rem; }
+    .submit { margin-top: 1.5rem; }
+{% endblock %}
+
+{% macro place_field(name, label, text, location) %}
+    <div class="place" data-name="{{ name }}">
+      <label>
+        {{ label }}
+        <input id="{{ name }}_text" type="text" name="{{ name }}_text"
+               value="{{ text }}" autocomplete="off" required>
+      </label>
+      <input type="hidden" name="{{ name }}_location"
+             id="{{ name }}_location" value="{{ location }}">
+      <div class="place-status hint" aria-live="polite"></div>
+      <ul class="suggestions" aria-label="{{ t.suggestions }}"></ul>
+    </div>
+{% endmacro %}
+
+{% macro option(value, label, current) %}
+        <option value="{{ value }}"{% if value == current %} selected{% endif %}>{{ label }}</option>
+{%- endmacro %}
+
+{% block body %}
+  <h1>{{ t.title }}</h1>
+  <p>{{ t.intro }}</p>
+
+  <form method="get" action="trips" id="search-form">
+    {{ place_field("from", t.from, from_text, from_location) }}
+    <small>{{ t.sticky_note }}</small>
+
+    <button class="swap" type="button" id="swap">{{ t.swap }}</button>
+
+    {{ place_field("to", t.to, to_text, to_location) }}
+
+    <div id="map" class="map"></div>
+
+    <label>
+      {{ t.when }}
+      <select name="when" id="when">
+        {{- option("now", t.leave_now, when) }}
+        {{- option("depart", t.depart_at, when) }}
+        {{- option("arrive", t.arrive_by, when) }}
+      </select>
+    </label>
+
+    <label id="time-label"{% if when == "now" %} hidden{% endif %}>
+      {{ t.time }}
+      <input type="datetime-local" name="time" id="time" value="{{ time }}"
+             {% if when == "now" %}disabled{% endif %}>
+    </label>
+
+    <label>
+      {{ t.max_distance }}
+      <input type="number" name="max_walk_distance_m"
+             value="{{ max_walk_distance_m }}" min="100" max="5000" required>
+    </label>
+
+    <label>
+      {{ t.max_walk_time }}
+      <input type="number" name="max_walk_minutes"
+             value="{{ max_walk_minutes }}" min="1" max="90" required>
+    </label>
+
+    <label>
+      {{ t.within }}
+      <input type="number" name="within_minutes"
+             value="{{ within_minutes }}" min="5" max="360" required>
+    </label>
+
+    <label>
+      {{ t.colour_vision }}
+      <select name="colour_vision">
+        {{- option("false", t.normal_colours, colour_vision) }}
+        {{- option("true", t.symbols, colour_vision) }}
+      </select>
+    </label>
+
+    <label>
+      {{ t.detail }}
+      <select name="detail">
+        {{- option("summary", t.summary, detail) }}
+        {{- option("detailed", t.detailed, detail) }}
+      </select>
+    </label>
+
+    <label>
+      Language / Språk
+      <select name="lang">
+        {{- option("no", "Norsk", lang) }}
+        {{- option("en", "English", lang) }}
+      </select>
+    </label>
+
+    <button class="submit" type="submit">{{ t.submit }}</button>
+  </form>
+
+  <dialog id="numbers-dialog">
+    <h2 id="numbers-title">{{ t.choose_number }}</h2>
+    <div class="numbers" id="numbers"></div>
+    <div class="dialog-actions">
+      <button type="button" id="no-number">{{ t.no_number }}</button>
+      <button type="button" id="close-numbers">{{ t.close }}</button>
+    </div>
+  </dialog>
+
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    const STORAGE_KEY = "entur.from";
+    const messages = {{ {
+      "selected": t.selected,
+      "noMatches": t.no_matches,
+      "suggestions": t.suggestions,
+      "chooseNumber": t.choose_number,
+    } | tojson }};
+
+    // Kart med fra (A) og til (B).
+    const map = makeMap(document.getElementById("map"));
+    const markers = {};
+
+    function parseLocation(value) {
+      const parts = (value || "").split(",").map(Number);
+      return parts.length === 2 && parts.every(Number.isFinite) ? parts : null;
+    }
+
+    function updateMap() {
+      const points = [];
+      for (const [name, letter, colour] of [["from", "A", "#16833b"], ["to", "B", "#c5221f"]]) {
+        if (markers[name]) { markers[name].remove(); delete markers[name]; }
+        const latlng = parseLocation(fields[name]?.get().location);
+        if (!latlng) continue;
+        markers[name] = placeMarker(latlng, letter + ": " + fields[name].get().text, colour).addTo(map);
+        points.push(latlng);
+      }
+      if (points.length === 1) map.setView(points[0], 16);
+      if (points.length > 1) map.fitBounds(points, { padding: [30, 30] });
+    }
+
+    // Husnummer-popup for gatetreff.
+    const dialog = document.getElementById("numbers-dialog");
+    const numbersEl = document.getElementById("numbers");
+    let numberCallback = null;
+    let streetFallback = null;
+
+    async function chooseHouseNumber(place, onChosen) {
+      numberCallback = onChosen;
+      streetFallback = place;
+      document.getElementById("numbers-title").textContent =
+        messages.chooseNumber + " – " + place.label;
+      numbersEl.textContent = "…";
+      dialog.showModal();
+
+      const url = new URL("housenumbers", window.location.href);
+      url.search = "";
+      url.searchParams.set("street", place.street);
+      if (place.municipality) url.searchParams.set("municipality", place.municipality);
+
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error("lookup failed");
+        const data = await response.json();
+        numbersEl.replaceChildren();
+        for (const address of data.addresses || []) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = address.short;
+          button.title = address.label;
+          button.addEventListener("click", () => {
+            dialog.close();
+            onChosen(address);
+          });
+          numbersEl.appendChild(button);
+        }
+        if (!numbersEl.children.length) numbersEl.textContent = messages.noMatches;
+      } catch (error) {
+        numbersEl.textContent = messages.noMatches;
+      }
+    }
+
+    document.getElementById("no-number").addEventListener("click", () => {
+      dialog.close();
+      if (numberCallback && streetFallback) numberCallback(streetFallback);
+    });
+    document.getElementById("close-numbers").addEventListener("click", () => dialog.close());
+
+    function makePlaceField(container) {
+      const name = container.dataset.name;
+      const textInput = document.getElementById(name + "_text");
+      const locationInput = document.getElementById(name + "_location");
+      const status = container.querySelector(".place-status");
+      const list = container.querySelector(".suggestions");
+      let timer = null;
+      let controller = null;
+      let requestNumber = 0;
+
+      function setPlace(place) {
+        textInput.value = place.label;
+        locationInput.value = place.latitude + "," + place.longitude;
+        status.textContent = messages.selected + ": " + place.label;
+        list.replaceChildren();
+        updateMap();
+      }
+
+      function choose(place) {
+        if (place.street) {
+          list.replaceChildren();
+          chooseHouseNumber(place, setPlace);
+        } else {
+          setPlace(place);
+        }
+      }
+
+      function show(places) {
+        list.replaceChildren();
+        if (places.length === 0) {
+          status.textContent = messages.noMatches;
+          return;
+        }
+        status.textContent = messages.suggestions;
+        for (const place of places) {
+          const li = document.createElement("li");
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = (place.is_stop ? "🚏 " : "") + place.label + (place.street ? " …" : "");
+          button.addEventListener("click", () => choose(place));
+          li.appendChild(button);
+          list.appendChild(li);
+        }
+      }
+
+      async function lookup() {
+        const text = textInput.value.trim();
+        list.replaceChildren();
+        if (text.length < 3) {
+          status.textContent = "";
+          return;
+        }
+
+        if (controller) controller.abort();
+        controller = new AbortController();
+        const thisRequest = ++requestNumber;
+        const url = new URL("places", window.location.href);
+        url.search = "";
+        url.searchParams.set("text", text);
+        status.textContent = "…";
+
+        try {
+          const response = await fetch(url, { signal: controller.signal });
+          if (!response.ok) throw new Error("Place lookup failed");
+          const data = await response.json();
+          if (thisRequest !== requestNumber) return;
+          show(data.places || []);
+        } catch (error) {
+          if (error.name !== "AbortError") status.textContent = messages.noMatches;
+        }
+      }
+
+      textInput.addEventListener("input", () => {
+        locationInput.value = "";
+        clearTimeout(timer);
+        timer = setTimeout(lookup, 450);
+        updateMap();
+      });
+
+      return {
+        get: () => ({ text: textInput.value, location: locationInput.value }),
+        set: (value) => {
+          textInput.value = value.text || "";
+          locationInput.value = value.location || "";
+          status.textContent = "";
+          list.replaceChildren();
+        },
+      };
+    }
+
+    const fields = {};
+    for (const container of document.querySelectorAll(".place")) {
+      fields[container.dataset.name] = makePlaceField(container);
+    }
+
+    // Fra-feltet «klistres»: hent sist brukte verdi hvis ingen er oppgitt.
+    if (!fields.from.get().text) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+        if (saved && saved.text) fields.from.set(saved);
+      } catch (error) { /* ignorer ødelagt lagring */ }
+    }
+    updateMap();
+
+    // Tidspunkt er bare aktuelt (og sendes bare) for avreise/ankomst.
+    const whenSelect = document.getElementById("when");
+    whenSelect.addEventListener("change", () => {
+      const now = whenSelect.value === "now";
+      document.getElementById("time-label").hidden = now;
+      document.getElementById("time").disabled = now;
+    });
+
+    document.getElementById("swap").addEventListener("click", () => {
+      const from = fields.from.get();
+      fields.from.set(fields.to.get());
+      fields.to.set(from);
+      updateMap();
+    });
+
+    document.getElementById("search-form").addEventListener("submit", () => {
+      const from = fields.from.get();
+      if (from.text.trim()) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(from));
+      }
+    });
+  </script>
+{% endblock %}
