@@ -27,6 +27,8 @@ YR_METEOGRAM_URL = "https://www.yr.no/{lang}/innhold/{location_id}/meteogram.svg
 YR_USER_AGENT = "infoskjerm-entur/1.0 (https://github.com/rkarlsba/ymse)"
 YR_LOCATION_ID = re.compile(r"^\d+-\d+$")
 METEOGRAM_CACHE_SECONDS = 300
+# Yr-grafen har logoer og stedsnavn øverst; selve grafen starter rundt y=82.
+METEOGRAM_CROP_TOP = 82
 
 CLIENT_NAME = os.getenv("ET_CLIENT_NAME", "infoskjerm-entur")
 OSLO_TZ = ZoneInfo("Europe/Oslo")
@@ -62,6 +64,8 @@ TEXT = {
         "history": "Tidligere brukt:",
         "settings": "Innstillinger",
         "home": "Forside",
+        "back": "Tilbake",
+        "reload": "Oppdater",
         "planner": "Reiseplanlegger",
         "weather_hint": "Trykk på grafen for å velge et annet sted",
         "weather_search": "Søk etter sted for været",
@@ -150,6 +154,8 @@ TEXT = {
         "history": "Previously used:",
         "settings": "Settings",
         "home": "Home",
+        "back": "Back",
+        "reload": "Reload",
         "planner": "Journey planner",
         "weather_hint": "Tap the graph to choose another place",
         "weather_search": "Search for a weather location",
@@ -649,8 +655,11 @@ async def start(request: Request, lang: str = Query("no")):
 _meteogram_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
 
 
-def add_svg_viewbox(svg: str) -> str:
-    """Yr sitt SVG mangler viewBox, så det kan ikke skaleres uten denne."""
+def add_svg_viewbox(svg: str, crop_top: float = 0) -> str:
+    """Yr sitt SVG mangler viewBox, så det kan ikke skaleres uten denne.
+
+    crop_top klipper bort toppen (logoer og tittel) for å gi grafen mer plass.
+    """
     match = re.search(r"<svg\b[^>]*>", svg)
     if not match or "viewBox" in match.group(0):
         return svg
@@ -659,12 +668,14 @@ def add_svg_viewbox(svg: str) -> str:
     height = re.search(r'\bheight="([\d.]+)"', tag)
     if not width or not height:
         return svg
+    view_height = float(height.group(1)) - crop_top
     new_tag = tag.replace(
         "<svg",
-        f'<svg viewBox="0 0 {width.group(1)} {height.group(1)}" '
+        f'<svg viewBox="0 {crop_top:g} {width.group(1)} {view_height:g}" '
         'preserveAspectRatio="xMidYMid meet"',
         1,
     )
+    new_tag = re.sub(r'\bheight="[\d.]+"', f'height="{view_height:g}"', new_tag, count=1)
     return svg[: match.start()] + new_tag + svg[match.end():]
 
 
@@ -673,6 +684,7 @@ async def meteogram(
     location_id: str = Query("1-73709", alias="id", max_length=20),
     lang: str = Query("no"),
     mode: str = Query("dark", pattern="^(light|dark)$"),
+    crop: bool = Query(False),
 ):
     """Yr sin værgraf (meteogram) for et sted, mellomlagret og skalerbar."""
     if not YR_LOCATION_ID.match(location_id):
@@ -694,17 +706,17 @@ async def meteogram(
                 response.raise_for_status()
         except httpx.HTTPError as exc:
             if cached:
-                svg = cached[1]
+                svg = add_svg_viewbox(cached[1], METEOGRAM_CROP_TOP if crop else 0)
                 return Response(svg, media_type="image/svg+xml")
             raise HTTPException(
                 status_code=502,
                 detail=f"Kunne ikke hente værgrafen: {exc}",
             ) from exc
-        cached = (time_module.monotonic(), add_svg_viewbox(response.text))
+        cached = (time_module.monotonic(), response.text)
         _meteogram_cache[key] = cached
 
     return Response(
-        cached[1],
+        add_svg_viewbox(cached[1], METEOGRAM_CROP_TOP if crop else 0),
         media_type="image/svg+xml",
         headers={"Cache-Control": f"public, max-age={METEOGRAM_CACHE_SECONDS}"},
     )

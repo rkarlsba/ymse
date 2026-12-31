@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_icons.html" as icons %}
 
 {% block title %}{{ t.title }} — {{ from.text }} → {{ to.text }}{% endblock %}
 
@@ -68,10 +69,14 @@
 {% block body %}
   <header class="bar">
     <a class="icon-button" href="reise?{{ change_query | urlencode }}"
-       aria-label="{{ t.change_search }}" title="{{ t.change_search }}">←</a>
+       aria-label="{{ t.change_search }}" title="{{ t.change_search }}">{{ icons.back() }}</a>
+    <a class="icon-button" href="./?lang={{ lang }}"
+       aria-label="{{ t.home }}" title="{{ t.home }}">{{ icons.home() }}</a>
     <h1>{{ short(from.text) }} → {{ short(to.text) }}</h1>
     <a class="icon-button" href="trips?{{ return_query | urlencode }}"
        title="{{ t.return_trip }}">{{ t.return_trip }}</a>
+    <button type="button" class="icon-button" onclick="location.reload()"
+            aria-label="{{ t.reload }}" title="{{ t.reload }}">{{ icons.reload() }}</button>
   </header>
   <p class="sub">
     {% if when == "depart" %}{{ t.depart_at }} {{ time | hhmm }} ·
