@@ -11,13 +11,33 @@
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
           crossorigin=""></script>
   <style>
+    :root {
+      color-scheme: dark;
+      --bg: #020a14;
+      --surface: #0d1826;
+      --surface-2: #16243a;
+      --border: #3a4a5e;
+      --border-soft: #1e2a3a;
+      --text: #e8eef5;
+      --muted: #93a2b4;
+      --accent: #2f6fd6;
+      --link: #8ab4f8;
+      --hover: #12305f;
+      --go: #1a8f45;
+    }
     *, *::before, *::after { box-sizing: border-box; }
     html, body { height: 100%; }
+    html { background: var(--bg); }
+    input, button { color: var(--text); }
+    input { background: var(--surface); }
+    input::placeholder { color: var(--muted); }
+    dialog { background: var(--bg); color: var(--text); }
     body {
       max-width: {% block max_width %}64rem{% endblock %};
       margin: 0 auto;
       padding: .4rem .6rem;
-      color: #202124;
+      color: var(--text);
+      background: var(--bg);
       font: 1rem/1.35 system-ui, sans-serif;
     }
     button { font: inherit; touch-action: manipulation; cursor: pointer; }
@@ -26,12 +46,19 @@
               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .icon-button {
       flex: none; min-width: 2.8rem; height: 2.8rem; margin: 0; padding: 0 .6rem;
-      border: 1px solid #bbb; border-radius: .4rem; background: #fff; font-size: 1.15rem;
+      border: 1px solid var(--border); border-radius: .4rem; background: var(--surface); font-size: 1.15rem;
     }
     a.icon-button { display: inline-grid; place-items: center; color: inherit; text-decoration: none; }
-    a { color: #174ea6; }
-    small, .hint, .summary, .meta, .note { color: #555; }
-    .map { min-height: 12rem; border: 1px solid #ccc; border-radius: .4rem; }
+    a.home-link { display: inline-flex; align-items: center; gap: .35rem; font-size: .95rem; }
+    a { color: var(--link); }
+    small, .hint, .summary, .meta, .note { color: var(--muted); }
+    .map { min-height: 12rem; border: 1px solid var(--border); border-radius: .4rem; }
+    /* Mørkt kart: inverter OSM-flisene (rutelinjer og markører påvirkes ikke). */
+    .leaflet-container { background: #0b1420; }
+    .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9); }
+    .leaflet-bar a, .leaflet-bar a:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+    .leaflet-control-attribution { background: rgba(2, 10, 20, .75) !important; color: var(--muted); }
+    .leaflet-control-attribution a { color: var(--link); }
     {% block style %}{% endblock %}
   </style>
 </head>
@@ -41,7 +68,7 @@
   // Felles kartoppsett: OpenStreetMap-fliser via Leaflet.
   const MODE_COLOURS = {
     bus: "#e60000", coach: "#e60000", tram: "#0b91ef", metro: "#ec700c",
-    rail: "#003087", water: "#682c88", air: "#444", foot: "#666",
+    rail: "#4a86e8", water: "#682c88", air: "#444", foot: "#aab4c0",
   };
 
   function makeMap(element) {

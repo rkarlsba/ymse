@@ -3,7 +3,7 @@
     /* Når skjermtastaturet er oppe: feltet og forslagene legges øverst. */
     body.typing .typing-target {
       position: fixed; top: 0; left: 0; right: 0; z-index: 1900;
-      padding: .4rem .6rem; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .25);
+      padding: .4rem .6rem; background: var(--bg); box-shadow: 0 2px 8px rgba(0, 0, 0, .25);
     }
     body.typing .typing-target .suggestions {
       position: static; box-shadow: none;
@@ -11,21 +11,21 @@
     }
     #osk {
       position: fixed; left: 0; right: 0; bottom: 0; z-index: 2000;
-      padding: .25rem; background: #d5d8dc; box-shadow: 0 -2px 8px rgba(0, 0, 0, .25);
+      padding: .25rem; background: #1b2533; box-shadow: 0 -2px 8px rgba(0, 0, 0, .25);
       user-select: none;
     }
     #osk[hidden] { display: none; }
     #osk .row { display: flex; gap: .22rem; margin: .22rem 0; }
     #osk button {
       flex: 1 1 0; min-width: 0; height: 2.75rem; margin: 0; padding: 0;
-      border: 0; border-radius: .3rem; background: #fff; font-size: 1.15rem;
+      border: 0; border-radius: .3rem; background: #3a4658; font-size: 1.15rem;
       box-shadow: 0 1px 0 rgba(0, 0, 0, .3);
     }
-    #osk button:active { background: #b7c9ec; }
+    #osk button:active { background: #5a6c86; }
     #osk button.wide { flex-grow: 2; font-size: .95rem; }
     #osk button.space { flex-grow: 5; font-size: .95rem; }
-    #osk button.done { background: #174ea6; color: #fff; }
-    #osk button[aria-pressed="true"] { background: #174ea6; color: #fff; }
+    #osk button.done { background: var(--accent); color: #fff; }
+    #osk button[aria-pressed="true"] { background: var(--accent); color: #fff; }
 </style>
 <div id="osk" hidden aria-hidden="true"></div>
 <script>
