@@ -4,7 +4,7 @@
 # Sjekke trikketider og sånt – reisesøk fra A til B via Entur.
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -45,6 +45,15 @@ TEXT = {
         "depart_at": "Avreise",
         "arrive_by": "Framme senest",
         "time": "Tidspunkt",
+        "today": "I dag",
+        "tomorrow": "I morgen",
+        "weekdays": ["man", "tir", "ons", "tor", "fre", "lør", "søn"],
+        "hour": "Time",
+        "minute": "Minutt",
+        "keyboard_done": "Ferdig",
+        "keyboard_space": "mellomrom",
+        "history": "Tidligere brukt:",
+        "remove": "Fjern",
         "hidden_trips": "reiser skjult av ganggrensene.",
         "show_all": "Vis alle",
         "within": "Se etter avganger de neste (minutter)",
@@ -116,6 +125,15 @@ TEXT = {
         "depart_at": "Depart at",
         "arrive_by": "Arrive by",
         "time": "Time",
+        "today": "Today",
+        "tomorrow": "Tomorrow",
+        "weekdays": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+        "hour": "Hour",
+        "minute": "Minute",
+        "keyboard_done": "Done",
+        "keyboard_space": "space",
+        "history": "Previously used:",
+        "remove": "Remove",
         "hidden_trips": "journeys hidden by the walking limits.",
         "show_all": "Show all",
         "within": "Look for departures in the next (minutes)",
@@ -245,6 +263,36 @@ def parse_local_time(value: str | None) -> datetime:
 
 def default_time_input() -> str:
     return datetime.now(OSLO_TZ).strftime("%Y-%m-%dT%H:%M")
+
+
+# Faste valg som trykk-knapper (berøringsskjerm).
+WALK_DISTANCE_CHOICES = [300, 500, 800, 1200, 2000, 3000]
+WALK_MINUTES_CHOICES = [5, 10, 15, 20, 30, 45]
+WITHIN_MINUTES_CHOICES = [30, 60, 90, 180, 360]
+
+
+def with_current(choices: list[int], current: int) -> list[int]:
+    """Ta med en verdi fra URL-en selv om den ikke er blant standardvalgene."""
+    return sorted(set(choices) | {current})
+
+
+def day_choices(lang: str, selected: str) -> list[dict[str, str]]:
+    t = TEXT[lang]
+    today = datetime.now(OSLO_TZ).date()
+    days = []
+    for offset in range(7):
+        day = today + timedelta(days=offset)
+        if offset == 0:
+            label = t["today"]
+        elif offset == 1:
+            label = t["tomorrow"]
+        else:
+            label = f'{t["weekdays"][day.weekday()]} {day.day}.{day.month}.'
+        days.append({"value": day.isoformat(), "label": label})
+
+    if selected and selected not in {day["value"] for day in days}:
+        days.append({"value": selected, "label": selected})
+    return days
 
 
 async def geocode_candidates(
@@ -438,6 +486,9 @@ def format_local_time(value: str | datetime | None) -> str:
 
 
 templates.env.filters["hhmm"] = format_local_time
+templates.env.filters["zip_labels"] = lambda values, suffix: [
+    (value, f"{value}{suffix}") for value in values
+]
 
 
 def translated_mode(mode: str | None, lang: str) -> str:
@@ -579,6 +630,7 @@ async def home(
 ):
     validate_options(detail, when)
     lang = normalise_language(lang)
+    time = time or default_time_input()
     return templates.TemplateResponse(
         request,
         "home.html",
@@ -595,7 +647,17 @@ async def home(
             "colour_vision": str(colour_vision).lower(),
             "detail": detail,
             "when": when,
-            "time": time or default_time_input(),
+            "time": time,
+            "days": day_choices(lang, time[:10]),
+            "walk_distance_choices": with_current(
+                WALK_DISTANCE_CHOICES, max_walk_distance_m
+            ),
+            "walk_minutes_choices": with_current(
+                WALK_MINUTES_CHOICES, max_walk_minutes
+            ),
+            "within_minutes_choices": with_current(
+                WITHIN_MINUTES_CHOICES, within_minutes
+            ),
         },
     )
 

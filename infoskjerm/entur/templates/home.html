@@ -1,15 +1,55 @@
 {% extends "base.html" %}
 
 {% block style %}
-    label { display: block; margin-top: 1rem; }
-    input, select, button {
+    label, fieldset { display: block; margin-top: 1rem; }
+    fieldset { border: 0; padding: 0; }
+    legend { padding: 0; }
+    input, button {
       box-sizing: border-box;
       width: 100%;
+      min-height: 2.8rem;
       padding: .65rem;
       margin-top: .25rem;
       font: inherit;
     }
-    button { cursor: pointer; }
+    button { cursor: pointer; touch-action: manipulation; }
+    .field-row { display: flex; gap: .4rem; align-items: stretch; }
+    .field-row input { flex: 1; }
+    .field-row button { width: 3.2rem; flex: none; font-size: 1.4rem; padding: 0; }
+
+    /* Trykk-knapper i stedet for nedtrekksmenyer og tallfelt. */
+    .chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; }
+    .chip { position: relative; margin: 0; }
+    .chip input { position: absolute; opacity: 0; pointer-events: none; }
+    .chip span, button.chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 3.4rem;
+      min-height: 2.8rem;
+      width: auto;
+      margin: 0;
+      padding: .3rem .9rem;
+      border: 1px solid #999;
+      border-radius: 1.4rem;
+      background: #fff;
+      cursor: pointer;
+      user-select: none;
+    }
+    .chip input:checked + span, button.chip[aria-pressed="true"] {
+      background: #174ea6;
+      border-color: #174ea6;
+      color: #fff;
+      font-weight: 600;
+    }
+    .chip input:focus-visible + span { outline: 3px solid #f2c200; }
+
+    .time-picker { display: flex; gap: 1.5rem; align-items: center; margin-top: .6rem; }
+    .spinner { display: flex; flex-direction: column; align-items: center; }
+    .spinner button { width: 4rem; margin: 0; }
+    .spinner output { font-size: 2rem; font-weight: 700; padding: .2rem 0; font-variant-numeric: tabular-nums; }
+    .time-colon { font-size: 2rem; font-weight: 700; }
+
     .suggestions {
       margin: .35rem 0 0;
       padding: 0;
@@ -19,19 +59,23 @@
       overflow: hidden;
     }
     .suggestions:empty { display: none; }
+    .suggestions li { display: flex; border-bottom: 1px solid #ddd; }
+    .suggestions li.heading { padding: .4rem .7rem; color: #555; font-size: .9rem; background: #f5f5f5; }
     .suggestions button {
       display: block;
       margin: 0;
       border: 0;
-      border-bottom: 1px solid #ddd;
       padding: .7rem;
       text-align: left;
       background: white;
     }
+    .suggestions button.remove { width: 3rem; flex: none; text-align: center; color: #888; }
     .suggestions button:hover,
     .suggestions button:focus { background: #eef4ff; }
+    .uses { color: #888; font-size: .85rem; }
     .place-status { min-height: 1.5em; }
     .swap { margin-top: 1rem; }
+
     dialog { max-width: 32rem; width: 90%; border: 1px solid #999; border-radius: .5rem; }
     dialog::backdrop { background: rgba(0, 0, 0, .35); }
     dialog h2 { margin-top: 0; font-size: 1.2rem; }
@@ -44,16 +88,49 @@
     }
     .numbers button { margin: 0; padding: .5rem .2rem; }
     .dialog-actions { display: flex; gap: .5rem; margin-top: 1rem; }
-    .submit { margin-top: 1.5rem; }
+    .submit { margin-top: 1.5rem; font-weight: 700; }
+
+    /* Skjermtastatur. */
+    #osk {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 2000;
+      padding: .3rem;
+      background: #d5d8dc;
+      box-shadow: 0 -2px 8px rgba(0, 0, 0, .25);
+      user-select: none;
+    }
+    #osk[hidden] { display: none; }
+    #osk .row { display: flex; gap: .25rem; margin: .25rem 0; }
+    #osk button {
+      flex: 1 1 0;
+      min-width: 0;
+      min-height: 3rem;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: .3rem;
+      background: #fff;
+      font-size: 1.2rem;
+      box-shadow: 0 1px 0 rgba(0, 0, 0, .3);
+    }
+    #osk button:active { background: #b7c9ec; }
+    #osk button.wide { flex-grow: 2; font-size: 1rem; }
+    #osk button.space { flex-grow: 5; font-size: 1rem; }
+    #osk button.done { background: #174ea6; color: #fff; }
+    #osk button[aria-pressed="true"] { background: #174ea6; color: #fff; }
 {% endblock %}
 
 {% macro place_field(name, label, text, location) %}
     <div class="place" data-name="{{ name }}">
-      <label>
-        {{ label }}
+      <label for="{{ name }}_text">{{ label }}</label>
+      <div class="field-row">
         <input id="{{ name }}_text" type="text" name="{{ name }}_text"
                value="{{ text }}" autocomplete="off" required>
-      </label>
+        <button type="button" class="kbd-toggle" aria-label="⌨" title="⌨">⌨</button>
+      </div>
       <input type="hidden" name="{{ name }}_location"
              id="{{ name }}_location" value="{{ location }}">
       <div class="place-status hint" aria-live="polite"></div>
@@ -61,9 +138,20 @@
     </div>
 {% endmacro %}
 
-{% macro option(value, label, current) %}
-        <option value="{{ value }}"{% if value == current %} selected{% endif %}>{{ label }}</option>
-{%- endmacro %}
+{% macro choices(name, legend, items, current) %}
+    <fieldset>
+      <legend>{{ legend }}</legend>
+      <div class="chips">
+        {%- for value, label in items %}
+        <label class="chip">
+          <input type="radio" name="{{ name }}" value="{{ value }}"
+                 {%- if value|string == current|string %} checked{% endif %}>
+          <span>{{ label }}</span>
+        </label>
+        {%- endfor %}
+      </div>
+    </fieldset>
+{% endmacro %}
 
 {% block body %}
   <h1>{{ t.title }}</h1>
@@ -79,62 +167,58 @@
 
     <div id="map" class="map"></div>
 
-    <label>
-      {{ t.when }}
-      <select name="when" id="when">
-        {{- option("now", t.leave_now, when) }}
-        {{- option("depart", t.depart_at, when) }}
-        {{- option("arrive", t.arrive_by, when) }}
-      </select>
-    </label>
+    {{ choices("when", t.when,
+               [("now", t.leave_now), ("depart", t.depart_at), ("arrive", t.arrive_by)],
+               when) }}
 
-    <label id="time-label"{% if when == "now" %} hidden{% endif %}>
-      {{ t.time }}
-      <input type="datetime-local" name="time" id="time" value="{{ time }}"
-             {% if when == "now" %}disabled{% endif %}>
-    </label>
+    <fieldset id="time-picker"{% if when == "now" %} hidden{% endif %}>
+      <legend>{{ t.time }}</legend>
+      <input type="hidden" name="time" id="time" value="{{ time }}"
+             {%- if when == "now" %} disabled{% endif %}>
+      <div class="chips" id="days">
+        {%- for day in days %}
+        <button type="button" class="chip" data-day="{{ day.value }}"
+                aria-pressed="{{ 'true' if day.value == time[:10] else 'false' }}">{{ day.label }}</button>
+        {%- endfor %}
+      </div>
+      <div class="time-picker">
+        <div class="spinner">
+          <button type="button" data-step="hour" data-delta="1" aria-label="{{ t.hour }} +">▲</button>
+          <output id="hour">{{ time[11:13] }}</output>
+          <button type="button" data-step="hour" data-delta="-1" aria-label="{{ t.hour }} −">▼</button>
+        </div>
+        <span class="time-colon">:</span>
+        <div class="spinner">
+          <button type="button" data-step="minute" data-delta="5" aria-label="{{ t.minute }} +">▲</button>
+          <output id="minute">{{ time[14:16] }}</output>
+          <button type="button" data-step="minute" data-delta="-5" aria-label="{{ t.minute }} −">▼</button>
+        </div>
+      </div>
+    </fieldset>
 
-    <label>
-      {{ t.max_distance }}
-      <input type="number" name="max_walk_distance_m"
-             value="{{ max_walk_distance_m }}" min="100" max="5000" required>
-    </label>
+    {{ choices("max_walk_distance_m", t.max_distance,
+               walk_distance_choices | map("string") | zip_labels(" m"),
+               max_walk_distance_m) }}
 
-    <label>
-      {{ t.max_walk_time }}
-      <input type="number" name="max_walk_minutes"
-             value="{{ max_walk_minutes }}" min="1" max="90" required>
-    </label>
+    {{ choices("max_walk_minutes", t.max_walk_time,
+               walk_minutes_choices | map("string") | zip_labels(" min"),
+               max_walk_minutes) }}
 
-    <label>
-      {{ t.within }}
-      <input type="number" name="within_minutes"
-             value="{{ within_minutes }}" min="5" max="360" required>
-    </label>
+    {{ choices("within_minutes", t.within,
+               within_minutes_choices | map("string") | zip_labels(" min"),
+               within_minutes) }}
 
-    <label>
-      {{ t.colour_vision }}
-      <select name="colour_vision">
-        {{- option("false", t.normal_colours, colour_vision) }}
-        {{- option("true", t.symbols, colour_vision) }}
-      </select>
-    </label>
+    {{ choices("colour_vision", t.colour_vision,
+               [("false", t.normal_colours), ("true", t.symbols)],
+               colour_vision) }}
 
-    <label>
-      {{ t.detail }}
-      <select name="detail">
-        {{- option("summary", t.summary, detail) }}
-        {{- option("detailed", t.detailed, detail) }}
-      </select>
-    </label>
+    {{ choices("detail", t.detail,
+               [("summary", t.summary), ("detailed", t.detailed)],
+               detail) }}
 
-    <label>
-      Language / Språk
-      <select name="lang">
-        {{- option("no", "Norsk", lang) }}
-        {{- option("en", "English", lang) }}
-      </select>
-    </label>
+    {{ choices("lang", "Language / Språk",
+               [("no", "Norsk"), ("en", "English")],
+               lang) }}
 
     <button class="submit" type="submit">{{ t.submit }}</button>
   </form>
@@ -148,19 +232,26 @@
     </div>
   </dialog>
 
+  <div id="osk" hidden aria-hidden="true"></div>
 {% endblock %}
 
 {% block scripts %}
   <script>
     const STORAGE_KEY = "entur.from";
+    const HISTORY_KEY = "entur.history";
+    const KEYBOARD_KEY = "entur.keyboard";
     const messages = {{ {
       "selected": t.selected,
       "noMatches": t.no_matches,
       "suggestions": t.suggestions,
       "chooseNumber": t.choose_number,
+      "history": t.history,
+      "remove": t.remove,
+      "done": t.keyboard_done,
+      "space": t.keyboard_space,
     } | tojson }};
 
-    // Kart med fra (A) og til (B).
+    // ---------- Kart med fra (A) og til (B) ----------
     const map = makeMap(document.getElementById("map"));
     const markers = {};
 
@@ -182,7 +273,47 @@
       if (points.length > 1) map.fitBounds(points, { padding: [30, 30] });
     }
 
-    // Husnummer-popup for gatetreff.
+    // ---------- Historikk: hyppigst brukt først, deretter sist brukt ----------
+    function loadHistory() {
+      try {
+        const items = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+        return Array.isArray(items) ? items : [];
+      } catch (error) {
+        return [];
+      }
+    }
+
+    function saveHistory(items) {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(items.slice(0, 50)));
+    }
+
+    function sortedHistory() {
+      return loadHistory().sort((a, b) => (b.count - a.count) || (b.last - a.last));
+    }
+
+    function rememberPlace(place) {
+      const text = (place.text || "").trim();
+      if (!text) return;
+      const key = text.toLocaleLowerCase();
+      const items = loadHistory();
+      const existing = items.find((item) => item.text.toLocaleLowerCase() === key);
+      if (existing) {
+        existing.count += 1;
+        existing.last = Date.now();
+        if (place.location) existing.location = place.location;
+      } else {
+        items.push({ text, location: place.location || "", count: 1, last: Date.now() });
+      }
+      // Behold de mest brukte når lista blir lang.
+      items.sort((a, b) => (b.count - a.count) || (b.last - a.last));
+      saveHistory(items);
+    }
+
+    function forgetPlace(text) {
+      saveHistory(loadHistory().filter((item) => item.text !== text));
+    }
+
+    // ---------- Husnummer-popup for gatetreff ----------
     const dialog = document.getElementById("numbers-dialog");
     const numbersEl = document.getElementById("numbers");
     let numberCallback = null;
@@ -194,6 +325,7 @@
       document.getElementById("numbers-title").textContent =
         messages.chooseNumber + " – " + place.label;
       numbersEl.textContent = "…";
+      keyboard.hide();
       dialog.showModal();
 
       const url = new URL("housenumbers", window.location.href);
@@ -229,6 +361,7 @@
     });
     document.getElementById("close-numbers").addEventListener("click", () => dialog.close());
 
+    // ---------- Stedsfelt med oppslag ----------
     function makePlaceField(container) {
       const name = container.dataset.name;
       const textInput = document.getElementById(name + "_text");
@@ -241,9 +374,10 @@
 
       function setPlace(place) {
         textInput.value = place.label;
-        locationInput.value = place.latitude + "," + place.longitude;
+        locationInput.value = place.location || (place.latitude + "," + place.longitude);
         status.textContent = messages.selected + ": " + place.label;
         list.replaceChildren();
+        keyboard.hide();
         updateMap();
       }
 
@@ -256,13 +390,21 @@
         }
       }
 
+      function addHeading(text) {
+        const li = document.createElement("li");
+        li.className = "heading";
+        li.textContent = text;
+        list.appendChild(li);
+      }
+
       function show(places) {
         list.replaceChildren();
         if (places.length === 0) {
           status.textContent = messages.noMatches;
           return;
         }
-        status.textContent = messages.suggestions;
+        status.textContent = "";
+        addHeading(messages.suggestions);
         for (const place of places) {
           const li = document.createElement("li");
           const button = document.createElement("button");
@@ -274,10 +416,53 @@
         }
       }
 
+      function showHistory() {
+        const items = sortedHistory().slice(0, 8);
+        list.replaceChildren();
+        if (!items.length) return;
+        status.textContent = "";
+        addHeading(messages.history);
+        for (const item of items) {
+          const li = document.createElement("li");
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = item.text + " ";
+          const uses = document.createElement("span");
+          uses.className = "uses";
+          uses.textContent = "×" + item.count;
+          button.appendChild(uses);
+          // pointerdown hindrer at feltet mister fokus før klikket registreres.
+          button.addEventListener("pointerdown", (event) => event.preventDefault());
+          button.addEventListener("click", () => {
+            if (item.location) {
+              setPlace({ label: item.text, location: item.location });
+            } else {
+              textInput.value = item.text;
+              textInput.dispatchEvent(new Event("input"));
+            }
+          });
+
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "remove";
+          remove.textContent = "✕";
+          remove.title = messages.remove;
+          remove.setAttribute("aria-label", messages.remove + " " + item.text);
+          remove.addEventListener("pointerdown", (event) => event.preventDefault());
+          remove.addEventListener("click", () => {
+            forgetPlace(item.text);
+            showHistory();
+          });
+
+          li.append(button, remove);
+          list.appendChild(li);
+        }
+      }
+
       async function lookup() {
         const text = textInput.value.trim();
-        list.replaceChildren();
         if (text.length < 3) {
+          if (!text) showHistory(); else list.replaceChildren();
           status.textContent = "";
           return;
         }
@@ -308,6 +493,36 @@
         updateMap();
       });
 
+      textInput.addEventListener("focus", () => {
+        if (!list.children.length) showHistory();
+      });
+
+      // Berøring: vis skjermtastaturet vårt i stedet for (manglende) systemtastatur.
+      textInput.addEventListener("pointerdown", (event) => {
+        if (event.pointerType === "touch" || event.pointerType === "pen" || keyboard.preferred()) {
+          keyboard.show(textInput);
+        }
+      });
+
+      container.querySelector(".kbd-toggle").addEventListener("click", () => {
+        if (keyboard.isOpenFor(textInput)) {
+          keyboard.setPreferred(false);
+          keyboard.hide();
+        } else {
+          keyboard.setPreferred(true);
+          keyboard.show(textInput);
+        }
+      });
+
+      // Lukk lista når man trykker eller flytter fokus utenfor feltet.
+      function closeIfOutside(event) {
+        if (!container.contains(event.target) && !document.getElementById("osk").contains(event.target)) {
+          list.replaceChildren();
+        }
+      }
+      document.addEventListener("pointerdown", closeIfOutside);
+      document.addEventListener("focusin", closeIfOutside);
+
       return {
         get: () => ({ text: textInput.value, location: locationInput.value }),
         set: (value) => {
@@ -318,6 +533,111 @@
         },
       };
     }
+
+    // ---------- Skjermtastatur (norsk) ----------
+    const keyboard = (() => {
+      const element = document.getElementById("osk");
+      const rows = [
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "⌫"],
+        ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "å"],
+        ["a", "s", "d", "f", "g", "h", "j", "k", "l", "ø", "æ"],
+        ["⇧", "z", "x", "c", "v", "b", "n", "m", ",", ".", "-"],
+        ["clear", "space", "done"],
+      ];
+      let target = null;
+      let shift = false;
+
+      for (const row of rows) {
+        const rowEl = document.createElement("div");
+        rowEl.className = "row";
+        for (const key of row) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.key = key;
+          button.textContent = { clear: "✕ Tøm", space: messages.space, done: messages.done }[key] || key;
+          if (key === "clear" || key === "⌫" || key === "⇧") button.classList.add("wide");
+          if (key === "space") button.classList.add("space");
+          if (key === "done") button.classList.add("wide", "done");
+          // Hold fokus i tekstfeltet.
+          button.addEventListener("pointerdown", (event) => event.preventDefault());
+          button.addEventListener("click", () => press(key));
+          rowEl.appendChild(button);
+        }
+        element.appendChild(rowEl);
+      }
+
+      function refreshShift() {
+        for (const button of element.querySelectorAll("button")) {
+          const key = button.dataset.key;
+          if (key.length === 1 && key.toLowerCase() !== key.toUpperCase()) {
+            button.textContent = shift ? key.toUpperCase() : key;
+          }
+          if (key === "⇧") button.setAttribute("aria-pressed", String(shift));
+        }
+      }
+
+      function insert(text) {
+        const start = target.selectionStart ?? target.value.length;
+        const end = target.selectionEnd ?? target.value.length;
+        target.setRangeText(text, start, end, "end");
+      }
+
+      function press(key) {
+        if (!target) return;
+        if (key === "done") return hide();
+        if (key === "⇧") { shift = !shift; return refreshShift(); }
+
+        if (key === "⌫") {
+          const start = target.selectionStart ?? target.value.length;
+          const end = target.selectionEnd ?? target.value.length;
+          if (start !== end) target.setRangeText("", start, end, "end");
+          else if (start > 0) target.setRangeText("", start - 1, start, "end");
+        } else if (key === "clear") {
+          target.value = "";
+        } else if (key === "space") {
+          insert(" ");
+        } else {
+          insert(shift ? key.toUpperCase() : key);
+          if (shift) { shift = false; refreshShift(); }
+        }
+        target.focus();
+        target.dispatchEvent(new Event("input"));
+      }
+
+      function show(input) {
+        target = input;
+        input.setAttribute("inputmode", "none");
+        element.hidden = false;
+        element.setAttribute("aria-hidden", "false");
+        document.body.style.paddingBottom = element.offsetHeight + "px";
+        // Start med stor forbokstav i et tomt felt.
+        shift = !input.value;
+        refreshShift();
+        input.focus();
+        input.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+
+      function hide() {
+        if (target) target.removeAttribute("inputmode");
+        target = null;
+        element.hidden = true;
+        element.setAttribute("aria-hidden", "true");
+        document.body.style.paddingBottom = "";
+      }
+
+      // Skjul når fokus flyttes til noe annet enn tastaturet.
+      document.addEventListener("focusin", (event) => {
+        if (target && event.target !== target && !element.contains(event.target)) hide();
+      });
+
+      return {
+        show,
+        hide,
+        isOpenFor: (input) => target === input && !element.hidden,
+        preferred: () => localStorage.getItem(KEYBOARD_KEY) === "on",
+        setPreferred: (on) => localStorage.setItem(KEYBOARD_KEY, on ? "on" : "off"),
+      };
+    })();
 
     const fields = {};
     for (const container of document.querySelectorAll(".place")) {
@@ -333,13 +653,51 @@
     }
     updateMap();
 
+    // ---------- Tidsvalg ----------
+    const timeInput = document.getElementById("time");
+    const timePicker = document.getElementById("time-picker");
+    const hourOut = document.getElementById("hour");
+    const minuteOut = document.getElementById("minute");
+    let selectedDay = timeInput.value.slice(0, 10);
+
+    function pad(number) { return String(number).padStart(2, "0"); }
+
+    function updateTime() {
+      timeInput.value = selectedDay + "T" + hourOut.value + ":" + minuteOut.value;
+    }
+
+    for (const button of document.querySelectorAll("#days button")) {
+      button.addEventListener("click", () => {
+        selectedDay = button.dataset.day;
+        for (const other of document.querySelectorAll("#days button")) {
+          other.setAttribute("aria-pressed", String(other === button));
+        }
+        updateTime();
+      });
+    }
+
+    for (const button of timePicker.querySelectorAll("[data-step]")) {
+      button.addEventListener("click", () => {
+        const delta = Number(button.dataset.delta);
+        if (button.dataset.step === "hour") {
+          hourOut.value = pad((Number(hourOut.value) + delta + 24) % 24);
+        } else {
+          // Rund av til nærmeste 5 minutter før vi steg.
+          const current = Math.round(Number(minuteOut.value) / 5) * 5;
+          minuteOut.value = pad((current + delta + 60) % 60);
+        }
+        updateTime();
+      });
+    }
+
     // Tidspunkt er bare aktuelt (og sendes bare) for avreise/ankomst.
-    const whenSelect = document.getElementById("when");
-    whenSelect.addEventListener("change", () => {
-      const now = whenSelect.value === "now";
-      document.getElementById("time-label").hidden = now;
-      document.getElementById("time").disabled = now;
-    });
+    for (const radio of document.querySelectorAll('input[name="when"]')) {
+      radio.addEventListener("change", () => {
+        const now = radio.value === "now";
+        timePicker.hidden = now;
+        timeInput.disabled = now;
+      });
+    }
 
     document.getElementById("swap").addEventListener("click", () => {
       const from = fields.from.get();
@@ -353,6 +711,8 @@
       if (from.text.trim()) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(from));
       }
+      rememberPlace(from);
+      rememberPlace(fields.to.get());
     });
   </script>
 {% endblock %}
